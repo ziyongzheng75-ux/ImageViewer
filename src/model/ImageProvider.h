@@ -140,9 +140,10 @@ private:
     mutable QMutex m_cacheMutex;
 
     struct CacheEntry {
-        QImage thumbnail;  // 快速预览（level 1）
-        QImage halfSize;   // half-size RAW 大图（level 2）
-        QImage fullImage;  // 完整解码（level 3，可能为空）
+        QImage thumbnail;      // 快速预览（level 1）
+        QImage halfSize;       // half-size RAW 大图（level 2）
+        QImage fullImage;      // 完整解码（level 3，可能为空）
+        bool thumbnailDecoded = false;  // thumbnail 是否已由 RAW 后台解码（区分内嵌预览）
     };
     QMap<QString, CacheEntry> m_cache;
 };

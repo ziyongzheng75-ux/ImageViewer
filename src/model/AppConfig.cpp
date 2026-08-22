@@ -12,6 +12,7 @@ static constexpr const char *kKeyWindowGeometry   = "windowGeometry";
 static constexpr const char *kKeyWindowState      = "windowState";
 static constexpr const char *kKeySplitterState    = "splitterState";
 static constexpr const char *kKeyRightCollapsed   = "rightPanelCollapsed";
+static constexpr const char *kKeyIconZoom         = "iconZoom";
 
 AppConfig::AppConfig(QObject *parent)
     : QObject(parent)
@@ -100,4 +101,18 @@ void AppConfig::setRightPanelCollapsed(bool collapsed)
 {
     QSettings settings(kOrganization, kApplication);
     settings.setValue(kKeyRightCollapsed, collapsed);
+}
+
+// ---- iconZoom ----
+
+double AppConfig::iconZoom() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyIconZoom, 1.0).toDouble();
+}
+
+void AppConfig::setIconZoom(double zoom)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyIconZoom, zoom);
 }

@@ -66,10 +66,11 @@ QImage ImageProvider::quickThumbnail(const QString &filePath, int maxSize)
         }
     }
 
-    // 写入缓存
+    // 写入缓存（RAW 的内嵌预览未经过后台解码，标记为未解码）
     if (!result.isNull()) {
         QMutexLocker lock(&m_cacheMutex);
         m_cache[filePath].thumbnail = result;
+        m_cache[filePath].thumbnailDecoded = !isRawFormat(filePath);
     }
 
     return result;
@@ -121,6 +122,17 @@ void ImageProvider::requestRawThumbnail(const QString &filePath, int maxSize, in
     // 非 RAW 格式不排队
     if (!isRawFormat(filePath))
         return;
+
+    // 已由后台解码且尺寸足够 → 无需再解码（滚动回/缩放时避免重复排队）。
+    // 注意：内嵌 JPEG 预览即使尺寸够大也必须排队解码 —— 否则永远只有机内预览的效果
+    {
+        QMutexLocker lock(&m_cacheMutex);
+        auto it = m_cache.find(filePath);
+        if (it != m_cache.end() && !it->thumbnail.isNull() && it->thumbnailDecoded) {
+            if (it->thumbnail.width() >= maxSize || it->thumbnail.height() >= maxSize)
+                return;
+        }
+    }
 
     {
         QMutexLocker lock(&m_thumbMutex);
@@ -202,10 +214,11 @@ void ImageProvider::thumbWorkerLoop()
         if (result.isNull())
             continue;
 
-        // 写入缓存并通知 UI
+        // 写入缓存并通知 UI（标记已解码，后续请求直接命中）
         {
             QMutexLocker lock(&m_cacheMutex);
             m_cache[req.path].thumbnail = result;
+            m_cache[req.path].thumbnailDecoded = true;
         }
         emit rawThumbnailReady(req.path, result);
     }
@@ -237,6 +250,7 @@ void ImageProvider::clearThumbnailCache()
     QMutexLocker lock(&m_cacheMutex);
     for (auto it = m_cache.begin(); it != m_cache.end(); ++it) {
         it->thumbnail = QImage();
+        it->thumbnailDecoded = false;
     }
 }
 

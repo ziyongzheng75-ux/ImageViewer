@@ -15,14 +15,19 @@
 #include <QHelpEvent>
 #include <climits>
 
-// 单元格布局常量：「日」字格（上格 icon 固定高，下格名字行数自适应）
-static const int CELL_W   = 170;
-static const int THUMB_W  = 150;
-static const int THUMB_H  = 110;   // 上格 icon 区高度（固定）
-static const int PAD_TOP  = 8;     // 格子上边距
-static const int PAD_GAP  = 6;     // icon 区与名字之间的中缝
-static const int PAD_BOT  = 6;     // 格子下边距
-static const int TEXT_W   = 162;   // 名字文本宽度
+// 缩略图固定按最大尺寸渲染（约 2x 最大缩放 2.0 的显示尺寸 300x220 @retina），
+// 缩放时直接对大图做绘制缩放，不重新读取文件 —— 否则每次缩放 RAW 都要重新解码
+static const int kThumbMaxSize = 640;
+
+// 单元格布局基准值：「日」字格（上格 icon 固定高，下格名字行数自适应）。
+// 实际尺寸 = 基准值 × 当前缩放级别（view->zoomFactor()），边距不随缩放变化。
+static const int CELL_W_BASE  = 170;
+static const int THUMB_W_BASE = 150;
+static const int THUMB_H_BASE = 110;   // 上格 icon 区高度（固定）
+static const int PAD_TOP      = 8;     // 格子上边距
+static const int PAD_GAP      = 6;     // icon 区与名字之间的中缝
+static const int PAD_BOT      = 6;     // 格子下边距
+static const int TEXT_W_BASE  = 162;   // 名字文本宽度
 
 // 名字字体
 static QFont nameFont(const QFont &base)
@@ -66,9 +71,9 @@ static QString elideToLines(const QString &name, const QFont &font, int width, i
 }
 
 /** 显示行数：封顶 2 行 */
-static int displayLineCount(const QString &name, const QFont &font)
+static int displayLineCount(const QString &name, const QFont &font, int textWidth)
 {
-    return qMin(2, linesFor(QFontMetrics(font), name, TEXT_W));
+    return qMin(2, linesFor(QFontMetrics(font), name, textWidth));
 }
 
 /**
@@ -100,54 +105,53 @@ public:
         const bool isFolder = index.data(FolderBrowserModel::IsFolderRole).toBool();
         const QString name = index.data(FolderBrowserModel::FileNameRole).toString();
         const QFont font = nameFont(option.font);
-        const int textH = displayLineCount(name, font) * QFontMetrics(font).lineSpacing();
+
+        // 布局尺寸 = 基准值 × 缩放级别（格子与 icon 同步缩放，边距固定）
+        const double z = m_view->zoomFactor();
+        const int thumbW = qRound(THUMB_W_BASE * z);
+        const int thumbH = qRound(THUMB_H_BASE * z);
+        const int textW  = qRound(TEXT_W_BASE * z);
+
+        const int textH = displayLineCount(name, font, textW) * QFontMetrics(font).lineSpacing();
 
         // 「日」字格：上格 icon 区（固定高），下格名字（1~2 行自适应）
         const QRect cell = option.rect;
-        const QRect iconArea(cell.x() + (cell.width() - THUMB_W) / 2,
-                             cell.y() + PAD_TOP, THUMB_W, THUMB_H);
+        const QRect iconArea(cell.x() + (cell.width() - thumbW) / 2,
+                             cell.y() + PAD_TOP, thumbW, thumbH);
         const QRect textArea(cell.x() + 4, iconArea.bottom() + PAD_GAP,
-                             TEXT_W, textH);
-
-        // 高分辨率绘制：目标按屏幕 dpr 取像素（retina 2x 下 2 倍），
-        // 用带 dpr 标记的 QPixmap 绘制，避免降采样后放大变模糊
-        const int dpr = qMax(1, qRound(option.widget->devicePixelRatioF()));
+                             textW, textH);
 
         if (isFolder) {
             QIcon icon = option.widget->style()->standardIcon(QStyle::SP_DirIcon);
-            // pixmap() 返回的位图已带正确 dpr（retina 下 220x220 像素、逻辑 110x110），
+            // pixmap() 返回的位图已带正确 dpr（retina 下 2 倍像素），
             // 直接按逻辑尺寸居中绘制，不缩放
-            QPixmap pm = icon.pixmap(THUMB_W, THUMB_H);
+            QPixmap pm = icon.pixmap(thumbW, thumbH);
             const qreal lw = pm.width() / pm.devicePixelRatio();
             const qreal lh = pm.height() / pm.devicePixelRatio();
             painter->drawPixmap(iconArea.x() + qRound((iconArea.width() - lw) / 2),
                                 iconArea.y() + qRound((iconArea.height() - lh) / 2),
                                 pm);
         } else {
-            QPixmap pm = m_view->thumbnailFor(index);
+            // 绘制尺寸已按 dpr 缩放并缓存（scaledThumbnail），直接居中绘制
+            QPixmap pm = m_view->scaledThumbnail(index, iconArea.size());
             if (pm.isNull()) {
                 // 未加载：灰色占位块
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(QColor(58, 58, 58));
                 painter->drawRoundedRect(iconArea, 4, 4);
             } else {
-                // 源缓存 ~320 像素 → 缩到 dpr 倍目标像素（逻辑尺寸不变），
-                // retina 下 1:1 清晰
-                QPixmap scaled = pm.scaled(iconArea.size() * dpr,
-                                           Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                scaled.setDevicePixelRatio(dpr);
-                const qreal lw = scaled.width() / dpr;
-                const qreal lh = scaled.height() / dpr;
+                const qreal lw = pm.width() / pm.devicePixelRatio();
+                const qreal lh = pm.height() / pm.devicePixelRatio();
                 painter->drawPixmap(iconArea.x() + qRound((iconArea.width() - lw) / 2),
                                     iconArea.y() + qRound((iconArea.height() - lh) / 2),
-                                    scaled);
+                                    pm);
             }
         }
 
         // 文件名：最多 2 行，超出中间省略（保留扩展名可见）
         painter->setPen(QColor(220, 220, 220));
         painter->setFont(font);
-        const QString shown = elideToLines(name, font, TEXT_W, 2);
+        const QString shown = elideToLines(name, font, textW, 2);
         painter->drawText(textArea, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
                           shown);
 
@@ -158,8 +162,11 @@ public:
     {
         const QString name = index.data(FolderBrowserModel::FileNameRole).toString();
         const QFont font = nameFont(option.font);
-        const int textH = displayLineCount(name, font) * QFontMetrics(font).lineSpacing();
-        return QSize(CELL_W, PAD_TOP + THUMB_H + PAD_GAP + textH + PAD_BOT);
+        const double z = m_view->zoomFactor();
+        const int textH = displayLineCount(name, font, qRound(TEXT_W_BASE * z))
+                          * QFontMetrics(font).lineSpacing();
+        return QSize(qRound(CELL_W_BASE * z),
+                     PAD_TOP + qRound(THUMB_H_BASE * z) + PAD_GAP + textH + PAD_BOT);
     }
 
     bool helpEvent(QHelpEvent *event, QAbstractItemView *view,
@@ -168,7 +175,8 @@ public:
         // 名字被省略（超 2 行）时，悬停显示完整文件名
         if (event->type() == QEvent::ToolTip && index.isValid()) {
             const QString name = index.data(FolderBrowserModel::FileNameRole).toString();
-            if (linesFor(QFontMetrics(nameFont(option.font)), name, TEXT_W) > 2) {
+            const int textW = qRound(TEXT_W_BASE * m_view->zoomFactor());
+            if (linesFor(QFontMetrics(nameFont(option.font)), name, textW) > 2) {
                 QToolTip::showText(event->globalPos(), name, view);
                 return true;
             }
@@ -218,6 +226,7 @@ void ThumbnailGridView::setFolderModel(FolderBrowserModel *model)
 {
     m_model = model;
     m_thumbCache.clear();
+    m_drawCache.clear();
     setModel(model);
 
     if (model) {
@@ -237,6 +246,31 @@ QPixmap ThumbnailGridView::thumbnailFor(const QModelIndex &index) const
     if (!index.isValid() || !m_model)
         return {};
     return m_thumbCache.value(m_model->filePathAt(index.row()));
+}
+
+QPixmap ThumbnailGridView::scaledThumbnail(const QModelIndex &index, const QSize &target) const
+{
+    if (!index.isValid() || !m_model)
+        return {};
+
+    const QString path = m_model->filePathAt(index.row());
+    const int dpr = qMax(1, qRound(devicePixelRatioF()));
+    const QSize px = target * dpr;
+
+    // 同尺寸已缓存 → 直接返回（滚动/重绘零缩放成本）
+    auto it = m_drawCache.constFind(path);
+    if (it != m_drawCache.end() && it.value().size() == px)
+        return it.value();
+
+    // 从 640px 源大图缩到目标尺寸（一次缩放，随后按尺寸缓存）
+    QPixmap src = m_thumbCache.value(path);
+    if (src.isNull())
+        return {};
+
+    QPixmap out = src.scaled(px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    out.setDevicePixelRatio(dpr);
+    m_drawCache.insert(path, out);
+    return out;
 }
 
 void ThumbnailGridView::mouseDoubleClickEvent(QMouseEvent *event)
@@ -262,6 +296,36 @@ void ThumbnailGridView::resizeEvent(QResizeEvent *event)
     loadVisibleThumbnails();
 }
 
+void ThumbnailGridView::wheelEvent(QWheelEvent *event)
+{
+    // Ctrl+滚轮：集体缩放图标（向上放大 / 向下缩小），步进 0.1，范围 0.5~2.0
+    if (event->modifiers() & Qt::ControlModifier) {
+        const int delta = event->angleDelta().y();
+        if (delta != 0) {
+            setZoom(m_zoom + (delta > 0 ? 0.1 : -0.1));
+            event->accept();
+            return;
+        }
+    }
+    QListView::wheelEvent(event);
+}
+
+void ThumbnailGridView::setZoom(double zoom)
+{
+    const double clamped = qBound(0.5, zoom, 2.0);
+    if (qAbs(clamped - m_zoom) < 1e-9)
+        return;
+
+    m_zoom = clamped;
+    // 源大图（640px）常驻缓存不重读；缩放只重建绘制尺寸缓存（纯内存缩放）+ 重排，
+    // 不重新读取文件 —— 否则每次缩放 RAW 都要重新解码，卡顿
+    m_drawCache.clear();
+    doItemsLayout();        // Adjust 模式自动按新 sizeHint 重排
+    // 补载缩放后新露出、此前未加载过的条目（已缓存的直接命中，RAW 有缓存检查不会重复解码）
+    loadVisibleThumbnails();
+    emit zoomChanged(m_zoom);
+}
+
 void ThumbnailGridView::loadVisibleThumbnails()
 {
     // processEvents 期间可能重入（滚动/重绘触发），标记待补载
@@ -274,18 +338,41 @@ void ThumbnailGridView::loadVisibleThumbnails()
 
     m_loading = true;
 
-    // 可见行范围：用左上角和右下角两个视口点采样
+    // 可见范围：多点采样。仅采两个角落点会在滚动位置落在 item 间隙 /
+    // 布局未完成时失败，回退到第 0 行 —— 视口实际显示的区域永远不加载
     const QRect vp = viewport()->rect();
     QModelIndex firstIdx = indexAt(vp.topLeft() + QPoint(8, 8));
+    if (!firstIdx.isValid())
+        firstIdx = indexAt(vp.topLeft() + QPoint(vp.width() / 2, 8));
+    if (!firstIdx.isValid())
+        firstIdx = indexAt(vp.center());
+    if (!firstIdx.isValid()) {
+        // 布局未完成（indexAt 全部落空）：强制布局后重试
+        doItemsLayout();
+        firstIdx = indexAt(vp.topLeft() + QPoint(8, 8));
+        if (!firstIdx.isValid())
+            firstIdx = indexAt(vp.center());
+    }
+
     QModelIndex lastIdx = indexAt(QPoint(vp.width() - 8, vp.height() - 8));
+    if (!lastIdx.isValid())
+        lastIdx = indexAt(QPoint(vp.width() / 2, vp.height() - 8));
+    if (!lastIdx.isValid())
+        lastIdx = firstIdx;
 
     int first = firstIdx.isValid() ? firstIdx.row() : 0;
-    int last = lastIdx.isValid() ? lastIdx.row()
-                                 : qMin(m_model->count() - 1, first + 60);
-    first = qMax(0, first);
-    last = qMin(m_model->count() - 1, last);
+    int last = lastIdx.isValid() ? qMax(first, lastIdx.row()) : -1;
+    if (last < 0)
+        last = qMin(m_model->count() - 1, first + 120);
+
+    // 预取前后各 ~1 屏：掩盖采样误差，滚动方向提前加载（已缓存的零开销）
+    first = qMax(0, first - 40);
+    last = qMin(m_model->count() - 1, last + 40);
 
     int visibleCenter = (first + last) / 2;
+
+    // 固定最大尺寸：缩放时复用缓存，不重新读取
+    const int maxSize = kThumbMaxSize;
 
     for (int row = first; row <= last; ++row) {
         if (m_model->isFolderAt(row))
@@ -298,13 +385,13 @@ void ThumbnailGridView::loadVisibleThumbnails()
         //   modelReset 触发，重入事件循环会在控件未就绪时刷新视图，
         //   破坏 QWidget children 列表 —— 曾导致启动崩溃）
         if (!m_thumbCache.contains(path)) {
-            QImage img = m_provider->quickThumbnail(path, m_thumbMaxSize);
+            QImage img = m_provider->quickThumbnail(path, maxSize);
             if (!img.isNull())
                 m_thumbCache.insert(path, QPixmap::fromImage(img));
         }
 
         // RAW 升级：后台优先级队列（距可见中心越近优先级越高）
-        m_provider->requestRawThumbnail(path, m_thumbMaxSize,
+        m_provider->requestRawThumbnail(path, maxSize,
                                         qAbs(row - visibleCenter));
     }
 
@@ -322,9 +409,9 @@ void ThumbnailGridView::onRawThumbnailReady(const QString &filePath, const QImag
     if (thumb.isNull())
         return;
 
-    // 只更新本网格已加载过的条目（缓存保持与可见范围同步，不随 strip 膨胀）
-    if (m_thumbCache.contains(filePath)) {
-        m_thumbCache.insert(filePath, QPixmap::fromImage(thumb));
-        viewport()->update();
-    }
+    // 无条件更新：内嵌预览读取失败的 RAW 从未进入缓存（quickThumbnail 返回 null），
+    // 若用 contains 过滤，后台解码完成后也不显示，条目永远灰色
+    m_thumbCache.insert(filePath, QPixmap::fromImage(thumb));
+    m_drawCache.remove(filePath);   // 预览图已更新，旧的绘制缓存作废
+    viewport()->update();
 }

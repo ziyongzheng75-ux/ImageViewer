@@ -85,6 +85,10 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
 
     // === 图标网格页 ===
     m_grid = new ThumbnailGridView(m_provider, this);
+    m_grid->setZoom(m_config->iconZoom());   // 恢复上次的缩放级别
+    connect(m_grid, &ThumbnailGridView::zoomChanged, this, [this](double z) {
+        m_config->setIconZoom(z);            // Ctrl+滚轮缩放后立即持久化
+    });
     m_grid->setFolderModel(m_browseModel);
     connect(m_grid, &ThumbnailGridView::imageActivated,
             this, &DirectoryPanel::enterViewerMode);

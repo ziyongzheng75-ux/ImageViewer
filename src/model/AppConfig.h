@@ -41,6 +41,10 @@ public:
     /// 右侧面板是否处于折叠状态
     bool rightPanelCollapsed() const;
     void setRightPanelCollapsed(bool collapsed);
+
+    /// 图标网格缩放级别（1.0 = 基准尺寸，范围 0.5~2.0）
+    double iconZoom() const;
+    void setIconZoom(double zoom);
 };
 
 #endif // APPCONFIG_H

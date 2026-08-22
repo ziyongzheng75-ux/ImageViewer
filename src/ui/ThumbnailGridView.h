@@ -31,14 +31,31 @@ public:
     /** @brief 供 delegate 调用：取该行的缩略图（未加载返回空） */
     QPixmap thumbnailFor(const QModelIndex &index) const;
 
+    /**
+     * @brief 取按目标绘制尺寸缩放好的缩略图（带 dpr 标记）
+     *
+     * 源大图（640px 固定）缩放一次后按绘制尺寸缓存，
+     * 滚动/重绘零缩放成本；只有缩放级别变化时才重建（纯内存缩放，不重新读取文件）。
+     */
+    QPixmap scaledThumbnail(const QModelIndex &index, const QSize &target) const;
+
+    /** @brief 当前缩放级别（1.0 = 基准尺寸，范围 0.5~2.0），delegate 布局时读取 */
+    double zoomFactor() const { return m_zoom; }
+
+    /** @brief 设置缩放级别（Ctrl+滚轮或启动恢复），自动重排并重载缩略图 */
+    void setZoom(double zoom);
+
 signals:
     /** @brief 双击图片 → 请求进入浏览模式并定位到该图 */
     void imageActivated(const QString &filePath);
     /** @brief 双击文件夹 → 请求导航进入该文件夹 */
     void folderActivated(const QString &folderPath);
+    /** @brief 缩放级别变化（用于持久化） */
+    void zoomChanged(double zoom);
 
 protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private slots:
@@ -50,8 +67,9 @@ private slots:
 private:
     ImageProvider *m_provider;
     FolderBrowserModel *m_model = nullptr;
-    QHash<QString, QPixmap> m_thumbCache;
-    int m_thumbMaxSize = 320;   // 传给 provider 的缩略图尺寸（约 2x 显示尺寸）
+    QHash<QString, QPixmap> m_thumbCache;      // 640px 源大图（固定最大尺寸，不随缩放清空）
+    mutable QHash<QString, QPixmap> m_drawCache;  // 按当前绘制尺寸缩放的图（缩放级别变化时重建）
+    double m_zoom = 1.0;        // 缩放级别（0.5~2.0），布局与绘制的乘数
     bool m_loading = false;     // 防止 processEvents 重入
     bool m_reloadPending = false;
 };
