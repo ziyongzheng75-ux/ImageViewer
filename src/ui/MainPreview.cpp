@@ -36,13 +36,14 @@ MainPreview::MainPreview(ImageProvider *provider, QWidget *parent)
     m_metadataReader = new MetadataReader(this);
     m_overlay = new MetadataOverlay(this);
 
-    // 快捷键：使用 QShortcut 而非 keyPressEvent，确保不管焦点在哪都能响应
-    auto *shortcutI = new QShortcut(QKeySequence(Qt::Key_I), this, nullptr, nullptr, Qt::WindowShortcut);
+    // 快捷键：WidgetWithChildrenShortcut——只有本组件（或子控件）持有焦点时才响应。
+    // 双面板布局下每个面板各有一个 MainPreview，用 WindowShortcut 会导致隐藏面板也触发
+    auto *shortcutI = new QShortcut(QKeySequence(Qt::Key_I), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
     connect(shortcutI, &QShortcut::activated, this, [this]() {
         if (m_overlay)
             m_overlay->cycleMode();
     });
-    auto *shortcutReset = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this, nullptr, nullptr, Qt::WindowShortcut);
+    auto *shortcutReset = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_0), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
     connect(shortcutReset, &QShortcut::activated, this, [this]() {
         resetZoom();
     });

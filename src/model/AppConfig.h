@@ -33,6 +33,14 @@ public:
     /// 窗口状态（工具栏、停靠面板等可见性）
     QByteArray windowState() const;
     void setWindowState(const QByteArray &state);
+
+    /// 左右分栏的尺寸状态（QSplitter::saveState）
+    QByteArray splitterState() const;
+    void setSplitterState(const QByteArray &state);
+
+    /// 右侧面板是否处于折叠状态
+    bool rightPanelCollapsed() const;
+    void setRightPanelCollapsed(bool collapsed);
 };
 
 #endif // APPCONFIG_H

@@ -1,34 +1,7 @@
 #include "ImageFileModel.h"
+#include "ImageFormats.h"
 #include <QDir>
 #include <QFileInfo>
-
-// 支持的所有图片格式
-static const QStringList s_supportedExtensions = {
-    // 通用格式
-    ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp",
-    // Adobe
-    ".psd", ".psb",
-    // Nikon
-    ".nef", ".nrw",
-    // Canon
-    ".cr2", ".cr3", ".crw",
-    // Sony
-    ".arw", ".srf", ".sr2",
-    // Fuji
-    ".raf",
-    // Panasonic
-    ".rw2",
-    // Olympus
-    ".orf",
-    // Pentax
-    ".pef",
-    // Sigma
-    ".x3f",
-    // Adobe DNG
-    ".dng",
-    // 其他
-    ".ico", ".gif", ".svg",
-};
 
 ImageFileModel::ImageFileModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -109,5 +82,16 @@ void ImageFileModel::scanFolder()
 
 bool ImageFileModel::isImageFile(const QString &ext) const
 {
-    return s_supportedExtensions.contains("." + ext);
+    return supportedImageExtensions().contains("." + ext);
+}
+
+void ImageFileModel::refresh()
+{
+    beginResetModel();
+    m_filePaths.clear();
+    scanFolder();
+    endResetModel();
+
+    emit folderChanged(m_folderPath);
+    emit imageCountChanged(m_filePaths.size());
 }

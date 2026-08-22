@@ -1,0 +1,97 @@
+#ifndef DIRECTORYPANEL_H
+#define DIRECTORYPANEL_H
+
+#include <QWidget>
+#include <QHBoxLayout>
+
+class ImageProvider;
+class AppConfig;
+class FolderBrowserModel;
+class ImageFileModel;
+class ViewerWidget;
+class ThumbnailGridView;
+class QTreeView;
+class QFileSystemModel;
+class QStackedWidget;
+class QToolButton;
+class QPushButton;
+
+/**
+ * @brief 单侧目录面板：面包屑 + 目录浏览（图标网格/文件树）+ 图片浏览模式
+ *
+ * 左面板（源）和右面板（目标）复用同一个类，仅 Role 不同——
+ * Role 决定目录持久化到 AppConfig 的哪个字段。
+ *
+ * 页面栈：空状态 / 图标网格 / 文件树 / 图片浏览。
+ * 目录导航即时持久化，下次启动原样恢复。
+ */
+class DirectoryPanel : public QWidget
+{
+    Q_OBJECT
+
+public:
+    enum class Role { Source, Destination };
+
+    DirectoryPanel(ImageProvider *provider, AppConfig *config, Role role,
+                   QWidget *parent = nullptr);
+
+    /** @brief 导航到指定目录（面包屑点击 / 双击文件夹 / 启动恢复都走这里） */
+    void setFolder(const QString &path);
+
+    QString folderPath() const { return m_currentFolder; }
+
+    /** @brief 进入图片浏览模式并定位到指定图片 */
+    void enterViewerMode(const QString &filePath);
+
+    /** @brief 返回目录浏览模式（Esc / 切换键） */
+    void enterBrowseMode();
+
+    /** @brief 复制完成后刷新目录列表（网格 + 浏览模式的图片模型） */
+    void refreshBrowse();
+
+    // MainWindow 接线用
+    ViewerWidget *viewer() const { return m_viewer; }
+    ImageFileModel *imageModel() const { return m_imageModel; }
+
+signals:
+    /** @brief 当前目录变化（右面板 → 更新复制目标文件夹） */
+    void folderChanged(const QString &path);
+
+private:
+    /** @brief 重建面包屑按钮（~ > Desktop > ...） */
+    void rebuildBreadcrumb();
+
+    /** @brief 当前目录写入 AppConfig */
+    void applyToConfig();
+
+    /** @brief 同步模式切换按钮的文本/可用状态 */
+    void updateModeButton();
+
+    /** @brief 当前选中的图片路径（网格选中项或第一张图片） */
+    QString selectedImagePath() const;
+
+    Role m_role;
+    AppConfig *m_config;
+    ImageProvider *m_provider;
+    QString m_currentFolder;
+    bool m_viewerMode = false;
+
+    FolderBrowserModel *m_browseModel;
+    ImageFileModel *m_imageModel;
+    QFileSystemModel *m_fsModel;
+    ViewerWidget *m_viewer;
+
+    QHBoxLayout *m_breadcrumbLayout;
+    QToolButton *m_viewToggleBtn;   // 图标网格 ↔ 文件树
+    QToolButton *m_modeToggleBtn;   // 目录浏览 ↔ 图片浏览
+    QStackedWidget *m_stack;
+    QWidget *m_emptyPage;
+    QWidget *m_gridPage;
+    QWidget *m_treePage;
+    QWidget *m_viewerPage;
+    ThumbnailGridView *m_grid;
+    QTreeView *m_tree;
+    QPushButton *m_pickFolderBtn;
+};
+
+#endif // DIRECTORYPANEL_H

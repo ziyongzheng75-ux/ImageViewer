@@ -10,6 +10,8 @@ static constexpr const char *kKeySourceFolder     = "sourceFolder";
 static constexpr const char *kKeyTargetFolder     = "targetFolder";
 static constexpr const char *kKeyWindowGeometry   = "windowGeometry";
 static constexpr const char *kKeyWindowState      = "windowState";
+static constexpr const char *kKeySplitterState    = "splitterState";
+static constexpr const char *kKeyRightCollapsed   = "rightPanelCollapsed";
 
 AppConfig::AppConfig(QObject *parent)
     : QObject(parent)
@@ -70,4 +72,32 @@ void AppConfig::setWindowState(const QByteArray &state)
 {
     QSettings settings(kOrganization, kApplication);
     settings.setValue(kKeyWindowState, state);
+}
+
+// ---- splitterState ----
+
+QByteArray AppConfig::splitterState() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeySplitterState).toByteArray();
+}
+
+void AppConfig::setSplitterState(const QByteArray &state)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeySplitterState, state);
+}
+
+// ---- rightPanelCollapsed ----
+
+bool AppConfig::rightPanelCollapsed() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyRightCollapsed, false).toBool();
+}
+
+void AppConfig::setRightPanelCollapsed(bool collapsed)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyRightCollapsed, collapsed);
 }

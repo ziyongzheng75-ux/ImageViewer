@@ -23,6 +23,10 @@ public:
 
     // === 自定义接口 ===
     void setFolder(const QString &path);
+
+    /** @brief 重新扫描当前目录（外部文件变化后刷新，如复制完成） */
+    void refresh();
+
     QString folderPath() const { return m_folderPath; }
     QString filePathAt(int index) const;
     int indexOf(const QString &filePath) const;

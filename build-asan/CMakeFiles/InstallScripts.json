@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/ziyongzheng/Desktop/workspace/ImageViewer/build-asan/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

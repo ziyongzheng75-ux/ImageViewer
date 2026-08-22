@@ -26,9 +26,15 @@ add_executable(ImageViewer
     src/model/ImageProvider.cpp
     src/model/AppConfig.cpp
     src/model/MetadataReader.cpp
+    src/model/FolderBrowserModel.cpp
     src/ui/ThumbnailStrip.cpp
     src/ui/MainPreview.cpp
     src/ui/MetadataOverlay.cpp
+    src/ui/ViewerWidget.cpp
+    src/ui/ThumbnailGridView.cpp
+    src/ui/DirectoryPanel.cpp
+    src/ui/MainWindow.cpp
+    src/ui/PanelHandle.cpp
     src/controller/NavigationController.cpp
     src/controller/FileOperationController.cpp
 )

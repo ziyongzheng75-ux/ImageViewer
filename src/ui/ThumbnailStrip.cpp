@@ -8,7 +8,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QtMath>
-#include <QCoreApplication>
+#include <QTimer>
 
 // ── 常量 ────────────────────────────────────────────────────────────────
 
@@ -253,28 +253,10 @@ void ThumbnailStrip::onModelChanged()
     updateScrollBar();
     m_currentIndex = -1;
 
-    const int count = m_model->count();
-
-    // 全量加载 JPEG 预览到缩略图缓存，确保打开文件夹就有图
-    for (int i = 0; i < count; ++i) {
-        QString path = m_model->filePathAt(i);
-        if (!path.isEmpty()) {
-            QImage img = m_provider->quickThumbnail(path, m_thumbMaxSize);
-            if (!img.isNull())
-                m_thumbCache.insert(i, QPixmap::fromImage(img));
-        }
-        // 每 20 张让 UI 喘口气，避免窗口卡住
-        if (i % 20 == 0)
-            QCoreApplication::processEvents();
-    }
-    update();
-
-    // 全量预加载 RAW：把所有 RAW 文件投进后台队列
-    for (int i = 0; i < count; ++i) {
-        QString path = m_model->filePathAt(i);
-        if (!path.isEmpty())
-            m_provider->requestRawThumbnail(path, m_thumbMaxSize, i + 10);
-    }
+    // 不再在构造期间同步解码全部文件（旧实现每 20 张 processEvents() 重入
+    // 事件循环，是启动崩溃的根源）。
+    // 改为事件循环启动后按可见范围补载：窗口秒开，缩略图随滚动填充。
+    QTimer::singleShot(0, this, &ThumbnailStrip::loadVisibleThumbnails);
 }
 
 // ── onRawThumbnailReady ─────────────────────────────────────────────────
@@ -344,6 +326,10 @@ void ThumbnailStrip::recalcThumbSize()
     // 当前显示尺寸（paintEvent 用）
     int availHeight = height() - 2 * VERTICAL_MARGIN - SCROLLBAR_HEIGHT;
     int maxAvail = maxStripHeight > 0 ? maxStripHeight - 2 * VERTICAL_MARGIN - SCROLLBAR_HEIGHT : 9999;
+    // 构造初期父控件只有默认尺寸（100x30），maxAvail 可能小于下限，
+    // 此时先按宽松上限，等真实布局的 resizeEvent 再收紧
+    if (maxAvail < 40)
+        maxAvail = 9999;
     availHeight = qBound(40, availHeight, maxAvail);
     m_thumbHeight = availHeight;
     m_thumbWidth = static_cast<int>(m_thumbHeight * 1.5);
