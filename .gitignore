@@ -1,0 +1,12 @@
+# macOS
+.DS_Store
+
+# CMake build artifacts
+build/
+
+# Deprecated old Python scripts (kept locally, not tracked)
+deprecated/
+
+# IDE
+.vscode/
+.idea/

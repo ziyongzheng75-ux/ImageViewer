@@ -1,0 +1,38 @@
+#ifndef APPCONFIG_H
+#define APPCONFIG_H
+
+#include <QObject>
+#include <QString>
+#include <QByteArray>
+
+/**
+ * @brief 应用配置持久化类
+ *
+ * 使用 QSettings 将配置存储到 ~/.config/ImageViewer/ 下，
+ * 管理窗口状态、文件夹路径等用户偏好。
+ */
+class AppConfig : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit AppConfig(QObject *parent = nullptr);
+
+    /// 上次打开的源文件夹路径
+    QString sourceFolder() const;
+    void setSourceFolder(const QString &path);
+
+    /// 筛选目标文件夹路径
+    QString targetFolder() const;
+    void setTargetFolder(const QString &path);
+
+    /// 窗口位置和大小
+    QByteArray windowGeometry() const;
+    void setWindowGeometry(const QByteArray &geometry);
+
+    /// 窗口状态（工具栏、停靠面板等可见性）
+    QByteArray windowState() const;
+    void setWindowState(const QByteArray &state);
+};
+
+#endif // APPCONFIG_H

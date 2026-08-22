@@ -1,0 +1,73 @@
+#include "AppConfig.h"
+#include <QSettings>
+
+// QSettings 组织名称 —— 配置文件写入 ~/.config/ImageViewer/
+static constexpr const char *kOrganization = "ImageViewer";
+static constexpr const char *kApplication  = "ImageViewer";
+
+// 配置键名
+static constexpr const char *kKeySourceFolder     = "sourceFolder";
+static constexpr const char *kKeyTargetFolder     = "targetFolder";
+static constexpr const char *kKeyWindowGeometry   = "windowGeometry";
+static constexpr const char *kKeyWindowState      = "windowState";
+
+AppConfig::AppConfig(QObject *parent)
+    : QObject(parent)
+{
+}
+
+// ---- sourceFolder ----
+
+QString AppConfig::sourceFolder() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeySourceFolder).toString();
+}
+
+void AppConfig::setSourceFolder(const QString &path)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeySourceFolder, path);
+}
+
+// ---- targetFolder ----
+
+QString AppConfig::targetFolder() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyTargetFolder).toString();
+}
+
+void AppConfig::setTargetFolder(const QString &path)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyTargetFolder, path);
+}
+
+// ---- windowGeometry ----
+
+QByteArray AppConfig::windowGeometry() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyWindowGeometry).toByteArray();
+}
+
+void AppConfig::setWindowGeometry(const QByteArray &geometry)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyWindowGeometry, geometry);
+}
+
+// ---- windowState ----
+
+QByteArray AppConfig::windowState() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyWindowState).toByteArray();
+}
+
+void AppConfig::setWindowState(const QByteArray &state)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyWindowState, state);
+}
