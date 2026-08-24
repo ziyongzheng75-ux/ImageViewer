@@ -4,6 +4,7 @@
 #include "../model/FolderBrowserModel.h"
 #include "../model/ImageFileModel.h"
 #include "../model/ImageFormats.h"
+#include "../model/ExifFileSystemModel.h"
 #include "ThumbnailGridView.h"
 #include "ViewerWidget.h"
 
@@ -14,6 +15,7 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QTreeView>
+#include <QHeaderView>
 #include <QFileSystemModel>
 #include <QFileDialog>
 #include <QDir>
@@ -29,8 +31,9 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_imageModel  = new ImageFileModel(this);
     m_viewer      = new ViewerWidget(provider, m_imageModel, this);
 
-    // 文件树模型：只显示图片文件，文件夹保持可见可展开
-    m_fsModel = new QFileSystemModel(this);
+    // 文件树模型：只显示图片文件，文件夹保持可见可展开；
+    // 在 QFileSystemModel 基础上扩展 快门/光圈/ISO 三列（EXIF）
+    m_fsModel = new ExifFileSystemModel(this);
     m_fsModel->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
     QStringList filters;
     for (const QString &ext : supportedImageExtensions())
@@ -44,7 +47,11 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_breadcrumbLayout->addStretch(1);
 
     m_viewToggleBtn = new QToolButton(this);
-    m_viewToggleBtn->setText(QStringLiteral("🌐"));
+    m_viewToggleBtn->setText(QStringLiteral("☰"));   // 三横杠：图标 / 列表切换
+    // 文本图标按钮：默认字号太小，单独放大；与 ▶ 按钮统一字号保证等高
+    QFont iconFont = font();
+    iconFont.setPointSize(22);
+    m_viewToggleBtn->setFont(iconFont);
     m_viewToggleBtn->setAutoRaise(true);
     m_viewToggleBtn->setCheckable(true);
     m_viewToggleBtn->setChecked(true);   // 默认图标网格
@@ -53,6 +60,10 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
 
     m_modeToggleBtn = new QToolButton(this);
     m_modeToggleBtn->setText(QStringLiteral("▶"));
+    // 文本图标按钮：默认字号太小，单独放大（与 ☰ 统一字号保证等高）
+    QFont modeFont = font();
+    modeFont.setPointSize(22);
+    m_modeToggleBtn->setFont(modeFont);
     m_modeToggleBtn->setAutoRaise(true);
     m_modeToggleBtn->setCheckable(true);
     m_modeToggleBtn->setToolTip(QStringLiteral("进入图片浏览模式 (Esc 返回)"));
@@ -100,9 +111,18 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_tree = new QTreeView(this);
     m_tree->setModel(m_fsModel);
     m_tree->hideColumn(2);  // 隐藏"类型"列
+    m_tree->setAlternatingRowColors(true);   // 相邻行轻微色差，便于扫读
+
+    // 列显示顺序：Name、快门、光圈、ISO、时间、Size（模型列序不变，仅显示重排）
+    // 模型列：0 Name, 1 Size, 2 Type(隐藏), 3 Modified, 4 快门, 5 光圈, 6 ISO
+    QHeaderView *header = m_tree->header();
+    header->moveSection(3, 6);   // 时间 → 快门/光圈/ISO 之后
+    header->moveSection(1, 6);   // Size → 最后
     m_tree->setStyleSheet(QStringLiteral(
-        "QTreeView { background: #2b2b2b; color: #ddd; }"
-        "QHeaderView::section { background: #3a3a3a; color: #ddd; }"));
+        "QTreeView { background: #2b2b2b; color: #ddd;"
+        "            alternate-background-color: #2f2f2f; }"
+        "QHeaderView::section { background: #3a3a3a; color: #ddd; }"
+        "QTreeView::item:selected { background: #3e5882; color: #fff; }"));
     connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &idx) {
         if (!idx.isValid())
             return;
@@ -111,6 +131,24 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
             setFolder(path);
         else
             enterViewerMode(path);
+    });
+    // 列默认宽度：Name = 内容宽度 × 2，快门/光圈/ISO 固定默认。
+    // QFileSystemModel 是异步扫描：setFolder 同步期数据未就绪取不到内容宽度，
+    // 必须等 directoryLoaded（目录扫描完成）再适配；
+    // 同一目录只设置一次 —— 用户拖动后的宽度保留，进入新目录时恢复默认
+    connect(m_fsModel, &QFileSystemModel::directoryLoaded, this, [this](const QString &path) {
+        if (path != m_currentFolder || m_nameWidthApplied)
+            return;
+        m_nameWidthApplied = true;
+        m_tree->resizeColumnToContents(0);
+        const int contentW = m_tree->columnWidth(0);
+        if (contentW > 0)
+            m_tree->setColumnWidth(0, qRound(contentW * 1.2));  // 内容宽 ×1.2（原 ×2 缩小 2/5）
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifShutter, 70);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifAperture, 60);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifIso, 60);
+        // 时间列默认宽度增加四分之一（基于当前默认）
+        m_tree->setColumnWidth(3, qRound(m_tree->columnWidth(3) * 1.25));
     });
     m_treePage = m_tree;
 
@@ -129,6 +167,9 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
 
     // === 切换按钮接线 ===
     connect(m_viewToggleBtn, &QToolButton::toggled, this, [this](bool gridMode) {
+        // 按钮图标指向"点击后要去的模式"：网格模式显 ☰（去列表），列表模式显 ▣（去网格）
+        m_viewToggleBtn->setText(gridMode ? QStringLiteral("☰")
+                                          : QStringLiteral("▣"));
         if (!m_viewerMode && !m_currentFolder.isEmpty())
             m_stack->setCurrentWidget(gridMode ? m_gridPage : m_treePage);
     });
@@ -169,6 +210,7 @@ void DirectoryPanel::setFolder(const QString &path)
     m_imageModel->setFolder(m_currentFolder);
     m_fsModel->setRootPath(m_currentFolder);
     m_tree->setRootIndex(m_fsModel->index(m_currentFolder));
+    m_nameWidthApplied = false;   // 进入新目录 → 恢复默认列宽（本目录内用户拖动后保留）
 
     rebuildBreadcrumb();
     m_viewerMode = false;

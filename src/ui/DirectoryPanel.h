@@ -8,10 +8,10 @@ class ImageProvider;
 class AppConfig;
 class FolderBrowserModel;
 class ImageFileModel;
+class ExifFileSystemModel;
 class ViewerWidget;
 class ThumbnailGridView;
 class QTreeView;
-class QFileSystemModel;
 class QStackedWidget;
 class QToolButton;
 class QPushButton;
@@ -78,8 +78,10 @@ private:
 
     FolderBrowserModel *m_browseModel;
     ImageFileModel *m_imageModel;
-    QFileSystemModel *m_fsModel;
+    ExifFileSystemModel *m_fsModel;
     ViewerWidget *m_viewer;
+
+    bool m_nameWidthApplied = false;  // 当前目录是否已设置过默认列宽（用户拖动后保留）
 
     QHBoxLayout *m_breadcrumbLayout;
     QToolButton *m_viewToggleBtn;   // 图标网格 ↔ 文件树

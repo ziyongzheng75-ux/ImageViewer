@@ -13,6 +13,8 @@
 #include <QFrame>
 #include <QToolTip>
 #include <QHelpEvent>
+#include <QPointer>
+#include <QtConcurrent/QtConcurrentRun>
 #include <climits>
 
 // 缩略图固定按最大尺寸渲染（约 2x 最大缩放 2.0 的显示尺寸 300x220 @retina），
@@ -95,10 +97,10 @@ public:
     {
         painter->save();
 
-        // 选中背景
+        // 选中背景（低饱和灰蓝，贴合深色主题，不过于刺眼）
         if (option.state & QStyle::State_Selected) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(45, 120, 210, 120));
+            painter->setBrush(QColor(62, 88, 130, 110));
             painter->drawRoundedRect(option.rect.adjusted(2, 2, -2, -2), 6, 6);
         }
 
@@ -172,14 +174,38 @@ public:
     bool helpEvent(QHelpEvent *event, QAbstractItemView *view,
                    const QStyleOptionViewItem &option, const QModelIndex &index) override
     {
-        // 名字被省略（超 2 行）时，悬停显示完整文件名
         if (event->type() == QEvent::ToolTip && index.isValid()) {
             const QString name = index.data(FolderBrowserModel::FileNameRole).toString();
-            const int textW = qRound(TEXT_W_BASE * m_view->zoomFactor());
-            if (linesFor(QFontMetrics(nameFont(option.font)), name, textW) > 2) {
-                QToolTip::showText(event->globalPos(), name, view);
-                return true;
+            QStringList lines;
+            lines << name;
+
+            // 图片：追加拍摄参数（有数据才显示，缺哪个省哪个）
+            if (!index.data(FolderBrowserModel::IsFolderRole).toBool()) {
+                const PhotoMetadata &m = m_view->metadataFor(index);
+                // 曝光参数一行：快门 · 光圈 · ISO（有数据才显示，缺哪个省哪个）
+                QStringList params;
+                if (!m.shutterSpeed.isEmpty()) params << m.shutterSpeed;
+                if (!m.aperture.isEmpty())    params << m.aperture;
+                if (!m.iso.isEmpty())         params << QStringLiteral("ISO %1").arg(m.iso);
+                if (!params.isEmpty())
+                    lines << params.join(QStringLiteral(" · "));
+
+                // 焦距 | 补偿 一行（有数据才显示，缺哪个省哪个）
+                QStringList gear;
+                if (!m.focalLength.isEmpty())  gear << m.focalLength;
+                if (!m.exposureBias.isEmpty()) gear << QStringLiteral("%1EV").arg(m.exposureBias);
+                if (!gear.isEmpty())
+                    lines << gear.join(QStringLiteral("  |  "));
+
+                // 机身、拍摄时间各一行，直接显示值
+                if (!m.cameraModel.isEmpty())
+                    lines << m.cameraModel;
+                if (!m.dateTimeOriginal.isEmpty())
+                    lines << m.dateTimeOriginal;
             }
+
+            QToolTip::showText(event->globalPos(), lines.join(QLatin1Char('\n')), view);
+            return true;
         }
         return QStyledItemDelegate::helpEvent(event, view, option, index);
     }
@@ -227,6 +253,7 @@ void ThumbnailGridView::setFolderModel(FolderBrowserModel *model)
     m_model = model;
     m_thumbCache.clear();
     m_drawCache.clear();
+    m_metaCache.clear();
     setModel(model);
 
     if (model) {
@@ -246,6 +273,20 @@ QPixmap ThumbnailGridView::thumbnailFor(const QModelIndex &index) const
     if (!index.isValid() || !m_model)
         return {};
     return m_thumbCache.value(m_model->filePathAt(index.row()));
+}
+
+const PhotoMetadata &ThumbnailGridView::metadataFor(const QModelIndex &index) const
+{
+    static const PhotoMetadata s_empty;
+    if (!index.isValid() || !m_model)
+        return s_empty;
+
+    const QString path = m_model->filePathAt(index.row());
+    auto it = m_metaCache.find(path);
+    if (it != m_metaCache.end())
+        return it.value();
+    // 读取失败返回全空结构，同样入缓存，避免对无 EXIF 的文件反复读盘
+    return *m_metaCache.insert(path, m_reader.readMetadata(path));
 }
 
 QPixmap ThumbnailGridView::scaledThumbnail(const QModelIndex &index, const QSize &target) const
@@ -393,6 +434,29 @@ void ThumbnailGridView::loadVisibleThumbnails()
         // RAW 升级：后台优先级队列（距可见中心越近优先级越高）
         m_provider->requestRawThumbnail(path, maxSize,
                                         qAbs(row - visibleCenter));
+    }
+
+    // 预读可见行 EXIF（后台线程）：悬停提示零等待。
+    // 若等到悬停时才同步解析（exiv2 打开文件），首次悬停每张图会卡几十 ms。
+    // 占位空结构防止重复预读；解析结果回主线程写缓存。
+    for (int row = first; row <= last; ++row) {
+        if (m_model->isFolderAt(row))
+            continue;
+        const QString path = m_model->filePathAt(row);
+        if (m_metaCache.contains(path))
+            continue;
+        m_metaCache.insert(path, PhotoMetadata());   // 占位
+        QPointer<ThumbnailGridView> guard(this);
+        (void)QtConcurrent::run([guard, path]() {
+            MetadataReader reader;                   // 局部实例：线程安全，不共享成员
+            const PhotoMetadata meta = reader.readMetadata(path);
+            if (guard) {
+                QMetaObject::invokeMethod(guard, [guard, path, meta]() {
+                    if (guard)
+                        guard->m_metaCache.insert(path, meta);
+                }, Qt::QueuedConnection);
+            }
+        });
     }
 
     m_loading = false;

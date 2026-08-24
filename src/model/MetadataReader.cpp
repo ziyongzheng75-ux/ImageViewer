@@ -3,6 +3,7 @@
 #include <exiv2/exiv2.hpp>
 
 #include <QFileInfo>
+#include <QMutex>
 
 #include <cmath>
 #include <limits>
@@ -11,6 +12,11 @@
 // 匿名命名空间：辅助函数
 // ============================================================================
 namespace {
+
+/** exiv2（内置 Adobe XMP SDK）非线程安全：
+ *  多线程并发首次访问会触发 XMP_EnterCriticalRegion 竞态（error 11）
+ *  甚至段错误。后台 EXIF 预取与主线程同步读取可能同时进行，必须全局串行。 */
+static QMutex g_exiv2Mutex;
 
 /** 尝试从 exifData 中读取一个标签的字符串值，失败返回空字符串 */
 QString readExifTag(const Exiv2::ExifData &exifData, const char *key)
@@ -246,6 +252,9 @@ MetadataReader::MetadataReader(QObject *parent)
 
 PhotoMetadata MetadataReader::readMetadata(const QString &filePath) const
 {
+    // 串行化所有 exiv2 访问（见 g_exiv2Mutex 注释）
+    QMutexLocker locker(&g_exiv2Mutex);
+
     // 检查文件是否存在
     QFileInfo fi(filePath);
     if (!fi.exists() || !fi.isFile())

@@ -27,6 +27,7 @@ add_executable(ImageViewer
     src/model/AppConfig.cpp
     src/model/MetadataReader.cpp
     src/model/FolderBrowserModel.cpp
+    src/model/ExifFileSystemModel.cpp
     src/ui/ThumbnailStrip.cpp
     src/ui/MainPreview.cpp
     src/ui/MetadataOverlay.cpp

@@ -4,6 +4,7 @@
 #include <QListView>
 #include <QHash>
 #include <QPixmap>
+#include "../model/MetadataReader.h"
 
 class ImageProvider;
 class FolderBrowserModel;
@@ -39,6 +40,9 @@ public:
      */
     QPixmap scaledThumbnail(const QModelIndex &index, const QSize &target) const;
 
+    /** @brief 供 delegate 悬停提示：该行的拍摄参数（按需读取 + 缓存，无数据返回空结构） */
+    const PhotoMetadata &metadataFor(const QModelIndex &index) const;
+
     /** @brief 当前缩放级别（1.0 = 基准尺寸，范围 0.5~2.0），delegate 布局时读取 */
     double zoomFactor() const { return m_zoom; }
 
@@ -69,6 +73,8 @@ private:
     FolderBrowserModel *m_model = nullptr;
     QHash<QString, QPixmap> m_thumbCache;      // 640px 源大图（固定最大尺寸，不随缩放清空）
     mutable QHash<QString, QPixmap> m_drawCache;  // 按当前绘制尺寸缩放的图（缩放级别变化时重建）
+    mutable QHash<QString, PhotoMetadata> m_metaCache;  // 悬停提示：路径 → 拍摄参数
+    mutable MetadataReader m_reader;
     double m_zoom = 1.0;        // 缩放级别（0.5~2.0），布局与绘制的乘数
     bool m_loading = false;     // 防止 processEvents 重入
     bool m_reloadPending = false;
