@@ -1,4 +1,5 @@
 #include "controller/FileOperationController.h"
+#include "controller/UndoManager.h"
 #include "model/ImageFileModel.h"
 #include "model/AppConfig.h"
 
@@ -8,10 +9,12 @@
 
 FileOperationController::FileOperationController(ImageFileModel *model,
                                                  AppConfig *config,
+                                                 UndoManager *undoManager,
                                                  QObject *parent)
     : QObject(parent)
     , m_model(model)
     , m_config(config)
+    , m_undo(undoManager)
 {
     // 从 AppConfig 中恢复目标文件夹路径
     m_targetFolder = m_config->targetFolder();
@@ -50,6 +53,8 @@ bool FileOperationController::copySingle(int index)
     }
 
     emit fileCopied(sourcePath, destPath);
+    // 只有真正复制成功的文件才入栈（目标已存在被跳过的不入栈）
+    m_undo->pushCopy({destPath});
     return true;
 }
 
@@ -78,6 +83,7 @@ int FileOperationController::copyRange(int startIndex, int endIndex)
 
     int succeededCount = 0;
     int failedCount    = 0;
+    QStringList copiedPaths;   // 本步实际复制成功的文件（整段区间 = 一步撤销）
 
     for (int i = startIndex; i <= endIndex; ++i) {
         const QString sourcePath = m_model->filePathAt(i);
@@ -88,6 +94,8 @@ int FileOperationController::copyRange(int startIndex, int endIndex)
             try {
                 if (copyFileInternal(sourcePath)) {
                     ++succeededCount;
+                    copiedPaths << (m_targetFolder + QLatin1Char('/')
+                                    + QFileInfo(sourcePath).fileName());
                 } else {
                     ++failedCount;
                 }
@@ -103,6 +111,7 @@ int FileOperationController::copyRange(int startIndex, int endIndex)
     }
 
     emit batchCopyFinished(succeededCount, failedCount);
+    m_undo->pushCopy(copiedPaths);
     return succeededCount;
 }
 

@@ -13,6 +13,8 @@ static constexpr const char *kKeyWindowState      = "windowState";
 static constexpr const char *kKeySplitterState    = "splitterState";
 static constexpr const char *kKeyRightCollapsed   = "rightPanelCollapsed";
 static constexpr const char *kKeyIconZoom         = "iconZoom";
+static constexpr const char *kKeyListZoomLevel    = "listZoomLevel";
+static constexpr const char *kKeyBrowseMode       = "browseMode";
 
 AppConfig::AppConfig(QObject *parent)
     : QObject(parent)
@@ -115,4 +117,34 @@ void AppConfig::setIconZoom(double zoom)
 {
     QSettings settings(kOrganization, kApplication);
     settings.setValue(kKeyIconZoom, zoom);
+}
+
+// ---- listZoomLevel ----
+
+int AppConfig::listZoomLevel() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return qBound(1, settings.value(kKeyListZoomLevel, 1).toInt(), 3);
+}
+
+void AppConfig::setListZoomLevel(int level)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyListZoomLevel, qBound(1, level, 3));
+}
+
+// ---- browseMode ----
+
+bool AppConfig::browseModeIsGrid() const
+{
+    QSettings settings(kOrganization, kApplication);
+    return settings.value(kKeyBrowseMode, QStringLiteral("grid")).toString()
+           != QStringLiteral("list");
+}
+
+void AppConfig::setBrowseModeIsGrid(bool grid)
+{
+    QSettings settings(kOrganization, kApplication);
+    settings.setValue(kKeyBrowseMode,
+                      grid ? QStringLiteral("grid") : QStringLiteral("list"));
 }

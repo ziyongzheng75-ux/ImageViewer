@@ -254,6 +254,12 @@ void ImageProvider::clearThumbnailCache()
     }
 }
 
+void ImageProvider::invalidatePath(const QString &filePath)
+{
+    QMutexLocker lock(&m_cacheMutex);
+    m_cache.remove(filePath);
+}
+
 void ImageProvider::trimHalfSizeCache(const QSet<QString> &keep)
 {
     QMutexLocker lock(&m_cacheMutex);

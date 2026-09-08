@@ -45,6 +45,13 @@ public:
     void clearThumbnailCache();
 
     /**
+     * 移除某路径的缓存条目（文件被删除后调用）。
+     * 只定向失效而不清空全部缓存：避免左面板正在浏览的图片被连带
+     * 清掉重新解码；也防止右面板目录里出现的同名新文件串用旧图。
+     */
+    void invalidatePath(const QString &filePath);
+
+    /**
      * 按保留集淘汰 half-size 缓存。
      * keep 之外的条目会被清掉 halfSize 图像（thumbnail 不动）。
      */

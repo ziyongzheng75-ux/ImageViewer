@@ -19,6 +19,17 @@
 #include <QFileSystemModel>
 #include <QFileDialog>
 #include <QDir>
+#include <QStorageInfo>
+#include <QWheelEvent>
+
+namespace {
+// 系统盘在面包屑中的显示名：跟随实际卷名（macOS 默认 "Macintosh HD"）
+QString rootVolumeName()
+{
+    const QString name = QStorageInfo(QStringLiteral("/")).displayName();
+    return name.isEmpty() ? QStringLiteral("Macintosh HD") : name;
+}
+} // namespace
 
 DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
                                Role role, QWidget *parent)
@@ -32,8 +43,9 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_viewer      = new ViewerWidget(provider, m_imageModel, this);
 
     // 文件树模型：只显示图片文件，文件夹保持可见可展开；
-    // 在 QFileSystemModel 基础上扩展 快门/光圈/ISO 三列（EXIF）
+    // 在 QFileSystemModel 基础上扩展 快门/光圈/ISO 三列（EXIF）+ 缩略图图标
     m_fsModel = new ExifFileSystemModel(this);
+    m_fsModel->setImageProvider(m_provider);   // 列表缩略图来源（含 RAW 异步解码）
     m_fsModel->setFilter(QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot);
     QStringList filters;
     for (const QString &ext : supportedImageExtensions())
@@ -45,18 +57,6 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_breadcrumbLayout = new QHBoxLayout;
     m_breadcrumbLayout->setSpacing(2);
     m_breadcrumbLayout->addStretch(1);
-
-    m_viewToggleBtn = new QToolButton(this);
-    m_viewToggleBtn->setText(QStringLiteral("☰"));   // 三横杠：图标 / 列表切换
-    // 文本图标按钮：默认字号太小，单独放大；与 ▶ 按钮统一字号保证等高
-    QFont iconFont = font();
-    iconFont.setPointSize(22);
-    m_viewToggleBtn->setFont(iconFont);
-    m_viewToggleBtn->setAutoRaise(true);
-    m_viewToggleBtn->setCheckable(true);
-    m_viewToggleBtn->setChecked(true);   // 默认图标网格
-    m_viewToggleBtn->setToolTip(QStringLiteral("图标 / 文件树视图切换"));
-    m_viewToggleBtn->setCursor(Qt::PointingHandCursor);
 
     m_modeToggleBtn = new QToolButton(this);
     m_modeToggleBtn->setText(QStringLiteral("▶"));
@@ -73,7 +73,6 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     auto *topLayout = new QHBoxLayout;
     topLayout->setContentsMargins(6, 4, 6, 4);
     topLayout->addLayout(m_breadcrumbLayout);
-    topLayout->addWidget(m_viewToggleBtn);
     topLayout->addWidget(m_modeToggleBtn);
 
     // === 空状态页 ===
@@ -100,6 +99,9 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     connect(m_grid, &ThumbnailGridView::zoomChanged, this, [this](double z) {
         m_config->setIconZoom(z);            // Ctrl+滚轮缩放后立即持久化
     });
+    // 网格 Ctrl+滚轮 → 面板跨模式缩放阶梯（缩小到下限进入列表模式）
+    connect(m_grid, &ThumbnailGridView::ctrlWheelZoom,
+            this, &DirectoryPanel::adjustZoom);
     m_grid->setFolderModel(m_browseModel);
     connect(m_grid, &ThumbnailGridView::imageActivated,
             this, &DirectoryPanel::enterViewerMode);
@@ -111,18 +113,25 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_tree = new QTreeView(this);
     m_tree->setModel(m_fsModel);
     m_tree->hideColumn(2);  // 隐藏"类型"列
+    m_tree->hideColumn(3);  // 隐藏"修改时间"列（EXIF 拍摄时间已足够）
     m_tree->setAlternatingRowColors(true);   // 相邻行轻微色差，便于扫读
 
-    // 列显示顺序：Name、快门、光圈、ISO、时间、Size（模型列序不变，仅显示重排）
-    // 模型列：0 Name, 1 Size, 2 Type(隐藏), 3 Modified, 4 快门, 5 光圈, 6 ISO
+    // 列显示顺序（隐藏 Type/Modified 后）：
+    // Name、快门、光圈、ISO、相机、镜头、焦距、曝光补偿、拍摄时间、Size
+    // 模型列：0 Name, 1 Size, 2 Type(隐藏), 3 Modified(隐藏), 4 快门, 5 光圈, 6 ISO,
+    //        7 相机, 8 镜头, 9 焦距, 10 拍摄时间, 11 曝光补偿
     QHeaderView *header = m_tree->header();
-    header->moveSection(3, 6);   // 时间 → 快门/光圈/ISO 之后
-    header->moveSection(1, 6);   // Size → 最后
+    header->moveSection(1, 6);    // Size → 临时挪后，随后被新列推到最末
+    header->moveSection(11, 10);  // 曝光补偿 → 拍摄时间之前
+    header->moveSection(1, 11);   // Size → 最末
     m_tree->setStyleSheet(QStringLiteral(
         "QTreeView { background: #2b2b2b; color: #ddd;"
         "            alternate-background-color: #2f2f2f; }"
         "QHeaderView::section { background: #3a3a3a; color: #ddd; }"
         "QTreeView::item:selected { background: #3e5882; color: #fff; }"));
+    // 列表模式的 Ctrl/Option+滚轮：面板拦截 → 缩放阶梯（普通滚轮滚动放行）。
+    // 注意：滚轮事件投递给 viewport() 而非 QTreeView 本身，过滤器必须装在 viewport 上
+    m_tree->viewport()->installEventFilter(this);
     connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &idx) {
         if (!idx.isValid())
             return;
@@ -147,10 +156,18 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
         m_tree->setColumnWidth(ExifFileSystemModel::ExifShutter, 70);
         m_tree->setColumnWidth(ExifFileSystemModel::ExifAperture, 60);
         m_tree->setColumnWidth(ExifFileSystemModel::ExifIso, 60);
-        // 时间列默认宽度增加四分之一（基于当前默认）
-        m_tree->setColumnWidth(3, qRound(m_tree->columnWidth(3) * 1.25));
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifCamera, 90);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifLens, 150);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifFocalLength, 65);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifExposureBias, 70);
+        m_tree->setColumnWidth(ExifFileSystemModel::ExifDateTimeOriginal, 145);
     });
     m_treePage = m_tree;
+
+    // 恢复浏览模式与列表级别（网格缩放已在网格创建处恢复；
+    // 必须在 m_tree 创建之后 —— applyListLevel 会调 m_tree->setIconSize）
+    m_browseMode = m_config->browseModeIsGrid() ? BrowseMode::Grid : BrowseMode::List;
+    applyListLevel(m_config->listZoomLevel());
 
     // === 图片浏览页 ===
     m_viewerPage = m_viewer;
@@ -166,14 +183,6 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_stack->setCurrentWidget(m_emptyPage);
 
     // === 切换按钮接线 ===
-    connect(m_viewToggleBtn, &QToolButton::toggled, this, [this](bool gridMode) {
-        // 按钮图标指向"点击后要去的模式"：网格模式显 ☰（去列表），列表模式显 ▣（去网格）
-        m_viewToggleBtn->setText(gridMode ? QStringLiteral("☰")
-                                          : QStringLiteral("▣"));
-        if (!m_viewerMode && !m_currentFolder.isEmpty())
-            m_stack->setCurrentWidget(gridMode ? m_gridPage : m_treePage);
-    });
-
     connect(m_modeToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
         if (checked && !m_viewerMode) {
             QString path = selectedImagePath();
@@ -210,11 +219,12 @@ void DirectoryPanel::setFolder(const QString &path)
     m_imageModel->setFolder(m_currentFolder);
     m_fsModel->setRootPath(m_currentFolder);
     m_tree->setRootIndex(m_fsModel->index(m_currentFolder));
+    m_fsModel->clearThumbnailCaches();   // 换目录：清缩略图缓存，避免串图
     m_nameWidthApplied = false;   // 进入新目录 → 恢复默认列宽（本目录内用户拖动后保留）
 
     rebuildBreadcrumb();
     m_viewerMode = false;
-    m_stack->setCurrentWidget(m_viewToggleBtn->isChecked() ? m_gridPage : m_treePage);
+    m_stack->setCurrentWidget(currentBrowsePage());
     updateModeButton();
 
     emit folderChanged(m_currentFolder);
@@ -235,7 +245,7 @@ void DirectoryPanel::enterViewerMode(const QString &filePath)
 void DirectoryPanel::enterBrowseMode()
 {
     m_viewerMode = false;
-    m_stack->setCurrentWidget(m_viewToggleBtn->isChecked() ? m_gridPage : m_treePage);
+    m_stack->setCurrentWidget(currentBrowsePage());
     updateModeButton();
 }
 
@@ -244,6 +254,87 @@ void DirectoryPanel::refreshBrowse()
     m_browseModel->refresh();
     m_imageModel->refresh();
     updateModeButton();
+}
+
+void DirectoryPanel::invalidatePath(const QString &path)
+{
+    m_fsModel->invalidatePath(path);
+}
+
+// ═══════════════════════════════════════════════════════════
+// 缩放阶梯（Ctrl+滚轮）：网格 ↔ 列表 无缝过渡
+// ═══════════════════════════════════════════════════════════
+
+void DirectoryPanel::adjustZoom(int steps)
+{
+    if (m_viewerMode || m_currentFolder.isEmpty())
+        return;
+
+    if (m_browseMode == BrowseMode::Grid) {
+        // 网格：缩到下限再向下 → 进入列表（从最大级别开始，衔接缩小方向）
+        if (steps < 0 && m_grid->zoomFactor() <= 0.5 + 1e-6) {
+            setBrowseMode(BrowseMode::List);
+            applyListLevel(3);
+        } else {
+            m_grid->setZoom(m_grid->zoomFactor() + 0.1 * steps);
+        }
+    } else {
+        // 列表：放大到上限再向上 → 进入网格（网格保持离开时的缩放级别）
+        if (steps > 0 && m_listLevel >= 3) {
+            setBrowseMode(BrowseMode::Grid);
+        } else {
+            applyListLevel(m_listLevel + steps);
+        }
+    }
+}
+
+void DirectoryPanel::setBrowseMode(BrowseMode mode)
+{
+    if (m_browseMode == mode)
+        return;
+    m_browseMode = mode;
+    m_config->setBrowseModeIsGrid(mode == BrowseMode::Grid);
+    if (!m_viewerMode && !m_currentFolder.isEmpty())
+        m_stack->setCurrentWidget(currentBrowsePage());
+}
+
+QWidget *DirectoryPanel::currentBrowsePage() const
+{
+    // 根目录 "/" 强制网格页：列表树（QFileSystemModel）在根目录只能列出
+    // 4 个 firmlink 目录（Qt 6.4.2 / macOS 26 枚举缺陷，无法外部注入修复）；
+    // 网格的 FolderBrowserModel 用原生 readdir 补全了全部条目（含 Volumes）。
+    // 进入任意子目录后恢复原模式页面。
+    if (m_currentFolder == QLatin1String("/"))
+        return m_gridPage;
+    return m_browseMode == BrowseMode::Grid ? m_gridPage : m_treePage;
+}
+
+void DirectoryPanel::applyListLevel(int level)
+{
+    m_listLevel = qBound(1, level, 3);
+
+    // 3 级图标尺寸：16 / 40 / 72（L1 与原来列表的行距一致）
+    static const int kListIconSizes[] = { 16, 40, 72 };
+    const int px = kListIconSizes[m_listLevel - 1];
+    m_fsModel->setThumbSize(px);
+    m_tree->setIconSize(QSize(px, px));
+    m_config->setListZoomLevel(m_listLevel);
+}
+
+bool DirectoryPanel::eventFilter(QObject *watched, QEvent *event)
+{
+    // 列表模式：Ctrl/Option(Alt)+滚轮 → 缩放阶梯；普通滚轮交给 QTreeView 正常滚动
+    if (watched == m_tree->viewport() && event->type() == QEvent::Wheel) {
+        auto *we = static_cast<QWheelEvent *>(event);
+        if (we->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) {
+            const int delta = we->angleDelta().y();
+            if (delta != 0) {
+                adjustZoom(delta > 0 ? 1 : -1);
+                return true;   // 消费事件，阻止默认滚动
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -261,13 +352,14 @@ void DirectoryPanel::rebuildBreadcrumb()
 
     const QString clean = QDir::cleanPath(m_currentFolder);
 
-    // 拆分成层级段，home 目录显示为 ~
+    // 拆分成层级段，home 目录显示为 ~。
+    // 磁盘根目录固定作为第一段（Finder 式）：
+    // 外接盘挂在 /Volumes 下，没有这一段的入口就永远到不了 "/"
     QStringList segments;
     QStringList targets;
-    if (clean == QLatin1String("/")) {
-        segments << QStringLiteral("/");
-        targets << QStringLiteral("/");
-    } else {
+    segments << rootVolumeName();
+    targets << QStringLiteral("/");
+    if (clean != QLatin1String("/")) {
         QString acc;
         const QStringList parts = clean.split(QLatin1Char('/'), Qt::SkipEmptyParts);
         for (const QString &part : parts) {

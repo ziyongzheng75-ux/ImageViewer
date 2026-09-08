@@ -3,6 +3,7 @@
 #include "../model/ImageProvider.h"
 #include "../controller/FileOperationController.h"
 #include "../controller/NavigationController.h"
+#include "../controller/UndoManager.h"
 #include "DirectoryPanel.h"
 #include "ViewerWidget.h"
 #include "PanelHandle.h"
@@ -10,6 +11,7 @@
 #include <QSplitter>
 #include <QHBoxLayout>
 #include <QStatusBar>
+#include <QShortcut>
 #include <QDir>
 #include <QFileInfo>
 
@@ -27,7 +29,10 @@ MainWindow::MainWindow(AppConfig *config, QWidget *parent)
                                        DirectoryPanel::Role::Source, this);
 
     // === 文件操作控制器：绑定左面板的图片模型 ===
-    m_fileOps = new FileOperationController(m_sourcePanel->imageModel(), config, this);
+    // 撤销栈先于 controller 创建（复制成功时由 controller 记录入栈）
+    m_undo = new UndoManager(this);
+    m_fileOps = new FileOperationController(m_sourcePanel->imageModel(), config,
+                                            m_undo, this);
     m_nav = m_sourcePanel->viewer()->navigation();
 
     // === 右面板：目标 ===
@@ -122,6 +127,34 @@ MainWindow::MainWindow(AppConfig *config, QWidget *parent)
 
     // === 窗口几何 ===
     restoreGeometry(m_config->windowGeometry());
+
+    // === 撤销：Cmd/Ctrl+Z（macOS 上 Qt::CTRL 即 ⌘ 键） ===
+    // WindowShortcut：焦点在任意面板（含右面板 viewer）都能撤回最近一步复制
+    auto *undoShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Z), this,
+                                       nullptr, nullptr, Qt::WindowShortcut);
+    connect(undoShortcut, &QShortcut::activated, this, [this]() {
+        if (m_undo->canUndo())
+            m_undo->undo();
+        else
+            statusBar()->showMessage(QStringLiteral("没有可撤销的操作"), 3000);
+    });
+
+    connect(m_undo, &UndoManager::undoPerformed, this,
+            [this](const QStringList &deleted, const QStringList &failed) {
+        // 定向失效被删路径的缓存：防止右面板目录里出现同名新文件时串用旧图；
+        // 不清空全部缓存 —— 左面板正在浏览的图片不受影响，无需重新解码
+        for (const QString &path : deleted) {
+            m_provider->invalidatePath(path);
+            m_destPanel->invalidatePath(path);
+        }
+        if (!deleted.isEmpty())
+            m_destPanel->refreshBrowse();
+        statusBar()->showMessage(
+            QStringLiteral("已撤销：删除 %1 个文件%2")
+                .arg(deleted.size())
+                .arg(failed.isEmpty() ? QString()
+                    : QStringLiteral("，%1 个删除失败").arg(failed.size())), 4000);
+    });
 }
 
 MainWindow::~MainWindow()

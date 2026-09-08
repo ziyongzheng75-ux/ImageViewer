@@ -6,12 +6,15 @@
 
 class ImageFileModel;
 class AppConfig;
+class UndoManager;
 
 /**
  * @brief 管理照片复制到筛选文件夹的操作。
  *
  * FileOperationController 负责将照片从源文件夹复制到用户指定的
  * 目标筛选文件夹，支持单张复制和区间批量复制。
+ * 每次复制成功的文件记入撤销栈（一步 = 一次复制操作，单张或整段区间），
+ * 供 Cmd/Ctrl+Z 撤回。
  * 该类不涉及 UI 也不涉及键盘事件。
  */
 class FileOperationController : public QObject
@@ -21,11 +24,13 @@ class FileOperationController : public QObject
 public:
     /**
      * @brief 构造文件操作控制器
-     * @param model  图片文件模型（不能为 nullptr）
-     * @param config 应用配置（不能为 nullptr）
-     * @param parent Qt 父对象
+     * @param model        图片文件模型（不能为 nullptr）
+     * @param config       应用配置（不能为 nullptr）
+     * @param undoManager  撤销栈（不能为 nullptr；复制成功时入栈）
+     * @param parent       Qt 父对象
      */
     explicit FileOperationController(ImageFileModel *model, AppConfig *config,
+                                     UndoManager *undoManager,
                                      QObject *parent = nullptr);
 
     // ============================ 复制操作 ============================
@@ -89,6 +94,7 @@ private:
 
     ImageFileModel *m_model;
     AppConfig      *m_config;
+    UndoManager    *m_undo;
     QString         m_targetFolder;
 };
 

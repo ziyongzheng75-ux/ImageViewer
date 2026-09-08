@@ -45,6 +45,14 @@ public:
     /// 图标网格缩放级别（1.0 = 基准尺寸，范围 0.5~2.0）
     double iconZoom() const;
     void setIconZoom(double zoom);
+
+    /// 列表模式缩放级别（1~3，1 = 最细行距）
+    int listZoomLevel() const;
+    void setListZoomLevel(int level);
+
+    /// 浏览模式：网格（true）/ 列表（false）
+    bool browseModeIsGrid() const;
+    void setBrowseModeIsGrid(bool grid);
 };
 
 #endif // APPCONFIG_H

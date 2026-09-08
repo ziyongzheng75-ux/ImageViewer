@@ -9,6 +9,7 @@ class DirectoryPanel;
 class FileOperationController;
 class NavigationController;
 class PanelHandle;
+class UndoManager;
 class QSplitter;
 
 /**
@@ -45,6 +46,7 @@ private:
     DirectoryPanel *m_destPanel;
     QSplitter *m_splitter;
     PanelHandle *m_handle;
+    UndoManager *m_undo;
     FileOperationController *m_fileOps;
     NavigationController *m_nav;  // 左面板 ViewerWidget 内部控制器（引用）
 };

@@ -38,6 +38,7 @@ add_executable(ImageViewer
     src/ui/PanelHandle.cpp
     src/controller/NavigationController.cpp
     src/controller/FileOperationController.cpp
+    src/controller/UndoManager.cpp
 )
 
 # === 链接库 ===

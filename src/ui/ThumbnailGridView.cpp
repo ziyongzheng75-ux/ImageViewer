@@ -339,11 +339,12 @@ void ThumbnailGridView::resizeEvent(QResizeEvent *event)
 
 void ThumbnailGridView::wheelEvent(QWheelEvent *event)
 {
-    // Ctrl+滚轮：集体缩放图标（向上放大 / 向下缩小），步进 0.1，范围 0.5~2.0
-    if (event->modifiers() & Qt::ControlModifier) {
+    // Ctrl/Option(Alt)+滚轮：上报缩放意图（+1 放大 / -1 缩小），由面板决定
+    // 网格缩放范围之外（继续缩小到列表模式 / 列表放大回网格）由面板跨模式处理
+    if (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) {
         const int delta = event->angleDelta().y();
         if (delta != 0) {
-            setZoom(m_zoom + (delta > 0 ? 0.1 : -0.1));
+            emit ctrlWheelZoom(delta > 0 ? 1 : -1);
             event->accept();
             return;
         }

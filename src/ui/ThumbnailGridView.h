@@ -56,6 +56,8 @@ signals:
     void folderActivated(const QString &folderPath);
     /** @brief 缩放级别变化（用于持久化） */
     void zoomChanged(double zoom);
+    /** @brief Ctrl+滚轮意图上报（+1 放大 / -1 缩小），由面板决定模式与缩放 */
+    void ctrlWheelZoom(int steps);
 
 protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;

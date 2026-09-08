@@ -5,6 +5,50 @@
 #include <QCollator>
 #include <algorithm>
 
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+
+/**
+ * @brief 原生枚举磁盘根目录 "/" 的子项（Qt 6.4.2 在 macOS 26 上枚举根目录
+ *        只返回 4 个 firmlink 目录，Volumes 等其余条目全部缺失 —— Qt 缺陷，
+ *        raw readdir 实测可拿到全部条目）。其他目录不受影响，仍走 Qt 路径。
+ */
+void listRootNative(const QString &root, QFileInfoList *dirs, QFileInfoList *files)
+{
+    DIR *d = ::opendir(root.toLocal8Bit().constData());
+    if (!d)
+        return;
+
+    struct dirent *e;
+    while ((e = ::readdir(d)) != nullptr) {
+        const QString name = QString::fromLocal8Bit(e->d_name);
+        // 与 Qt 枚举一致：跳过 . / .. 与隐藏条目（.vol、.resolve 等）
+        if (name.isEmpty() || name.startsWith(QLatin1Char('.')))
+            continue;
+
+        const QString path = root + QLatin1Char('/') + name;
+        struct stat st;
+        if (::stat(path.toLocal8Bit().constData(), &st) != 0)
+            continue;
+
+        if (S_ISDIR(st.st_mode)) {
+            // 与 QDir::Readable 过滤一致：跳过不可读目录
+            if (::access(path.toLocal8Bit().constData(), R_OK) == 0)
+                dirs->append(QFileInfo(path));
+        } else if (S_ISREG(st.st_mode)) {
+            if (supportedImageExtensions().contains(
+                    QLatin1Char('.') + QFileInfo(path).suffix().toLower()))
+                files->append(QFileInfo(path));
+        }
+    }
+    ::closedir(d);
+}
+
+} // namespace
+
 FolderBrowserModel::FolderBrowserModel(QObject *parent)
     : QAbstractListModel(parent)
 {
@@ -82,8 +126,15 @@ void FolderBrowserModel::scanFolder()
     QCollator collator;
     collator.setNumericMode(true);
 
-    QFileInfoList dirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable);
-    QFileInfoList files = dir.entryInfoList(QDir::Files | QDir::Readable);
+    QFileInfoList dirs;
+    QFileInfoList files;
+    if (m_folderPath == QLatin1String("/")) {
+        // 根目录：Qt 枚举缺陷 → 原生 readdir 补全（见 listRootNative 注释）
+        listRootNative(m_folderPath, &dirs, &files);
+    } else {
+        dirs  = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable);
+        files = dir.entryInfoList(QDir::Files | QDir::Readable);
+    }
 
     auto byName = [&collator](const QFileInfo &a, const QFileInfo &b) {
         return collator.compare(a.fileName(), b.fileName()) < 0;
