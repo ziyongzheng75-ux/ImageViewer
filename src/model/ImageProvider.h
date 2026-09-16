@@ -99,8 +99,12 @@ private:
     QImage loadFullRaw(const QString &filePath);
     /** libraw half-size 解码（用于缩略图，约全图的 1/4 分辨率） */
     QImage loadHalfSizeRaw(const QString &filePath, int maxSize);
-    /** 非 RAW 图片直接加载 */
-    QImage loadGenericImage(const QString &filePath);
+    /**
+     * 非 RAW 图片加载。
+     * @param maxSize >0 时解码时直接缩到该尺寸内（QImageReader::setScaledSize，
+     *        比全尺寸解码后再缩放快数倍）；0 = 完整解码（大图浏览用）
+     */
+    QImage loadGenericImage(const QString &filePath, int maxSize = 0);
 
     /** 判断是否为 RAW 格式 */
     bool isRawFormat(const QString &filePath) const;

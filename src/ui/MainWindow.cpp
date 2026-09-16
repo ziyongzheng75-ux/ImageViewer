@@ -2,6 +2,7 @@
 #include "../model/AppConfig.h"
 #include "../model/ImageProvider.h"
 #include "../controller/FileOperationController.h"
+#include "../controller/FileActionController.h"
 #include "../controller/NavigationController.h"
 #include "../controller/UndoManager.h"
 #include "DirectoryPanel.h"
@@ -34,6 +35,10 @@ MainWindow::MainWindow(AppConfig *config, QWidget *parent)
     m_fileOps = new FileOperationController(m_sourcePanel->imageModel(), config,
                                             m_undo, this);
     m_nav = m_sourcePanel->viewer()->navigation();
+
+    // === 右键菜单文件操作：剪贴板 / 粘贴 / 删除到废纸篓 / 新建文件夹 ===
+    // 与 FileOperationController 共用同一个撤销栈（⌘Z 一次撤一步）
+    m_fileActions = new FileActionController(m_undo, this);
 
     // === 右面板：目标 ===
     m_destPanel = new DirectoryPanel(m_provider, config,
@@ -79,6 +84,61 @@ MainWindow::MainWindow(AppConfig *config, QWidget *parent)
     connect(m_destPanel, &DirectoryPanel::folderChanged,
             this, [this](const QString &path) {
         m_fileOps->setTargetFolder(path);
+    });
+
+    // === 右键菜单接线（左右面板共用同一套操作意图信号） ===
+    for (DirectoryPanel *panel : { m_sourcePanel, m_destPanel }) {
+        connect(panel, &DirectoryPanel::copyPathsRequested, this,
+                [this](const QStringList &paths) {
+            m_fileActions->setClipboardCopy(paths);
+            statusBar()->showMessage(
+                QStringLiteral("已复制 %1 项到剪贴板（右键空白处粘贴）")
+                    .arg(paths.size()), 3000);
+        });
+        connect(panel, &DirectoryPanel::cutPathsRequested, this,
+                [this](const QStringList &paths) {
+            m_fileActions->setClipboardCut(paths);
+            statusBar()->showMessage(
+                QStringLiteral("已剪切 %1 项到剪贴板（右键空白处粘贴）")
+                    .arg(paths.size()), 3000);
+        });
+        connect(panel, &DirectoryPanel::deletePathsRequested,
+                m_fileActions, &FileActionController::deleteToTrash);
+        connect(panel, &DirectoryPanel::pasteRequested,
+                m_fileActions, &FileActionController::paste);
+        connect(panel, &DirectoryPanel::createFolderRequested,
+                m_fileActions, &FileActionController::createFolder);
+    }
+
+    // 剪贴板状态 → 两个面板的「粘贴」菜单项显隐
+    connect(m_fileActions, &FileActionController::clipboardChanged, this,
+            [this](bool hasClipboard) {
+        m_sourcePanel->setClipboardAvailable(hasClipboard);
+        m_destPanel->setClipboardAvailable(hasClipboard);
+    });
+
+    // 路径消失（剪切源 / 进废纸篓）→ 定向失效缓存 + 两侧刷新
+    connect(m_fileActions, &FileActionController::pathsRemoved, this,
+            [this](const QStringList &paths) {
+        for (const QString &path : paths) {
+            m_provider->invalidatePath(path);
+            m_sourcePanel->invalidatePath(path);
+            m_destPanel->invalidatePath(path);
+        }
+        m_sourcePanel->refreshBrowse();
+        m_destPanel->refreshBrowse();
+    });
+
+    // 新内容出现（粘贴目标 / 新建文件夹）→ 两侧刷新
+    connect(m_fileActions, &FileActionController::pathsAdded, this,
+            [this](const QString &) {
+        m_sourcePanel->refreshBrowse();
+        m_destPanel->refreshBrowse();
+    });
+
+    connect(m_fileActions, &FileActionController::opMessage, this,
+            [this](const QString &text, int timeoutMs) {
+        statusBar()->showMessage(text, timeoutMs);
     });
 
     // 复制结果反馈 + 右面板刷新
@@ -140,20 +200,24 @@ MainWindow::MainWindow(AppConfig *config, QWidget *parent)
     });
 
     connect(m_undo, &UndoManager::undoPerformed, this,
-            [this](const QStringList &deleted, const QStringList &failed) {
-        // 定向失效被删路径的缓存：防止右面板目录里出现同名新文件时串用旧图；
-        // 不清空全部缓存 —— 左面板正在浏览的图片不受影响，无需重新解码
-        for (const QString &path : deleted) {
+            [this](const QStringList &changed, const QStringList &failed) {
+        // 定向失效被改动路径的缓存：撤销既可能删除文件（粘贴/新建），
+        // 也可能把文件移回原位（剪切/废纸篓），两者都只涉及具体路径；
+        // 不清空全部缓存 —— 另一个面板正在浏览的图片不必重新解码
+        for (const QString &path : changed) {
             m_provider->invalidatePath(path);
+            m_sourcePanel->invalidatePath(path);
             m_destPanel->invalidatePath(path);
         }
-        if (!deleted.isEmpty())
+        if (!changed.isEmpty()) {
+            m_sourcePanel->refreshBrowse();
             m_destPanel->refreshBrowse();
+        }
         statusBar()->showMessage(
-            QStringLiteral("已撤销：删除 %1 个文件%2")
-                .arg(deleted.size())
+            QStringLiteral("已撤销：%1 项%2")
+                .arg(changed.size())
                 .arg(failed.isEmpty() ? QString()
-                    : QStringLiteral("，%1 个删除失败").arg(failed.size())), 4000);
+                    : QStringLiteral("，%1 项失败").arg(failed.size())), 4000);
     });
 }
 

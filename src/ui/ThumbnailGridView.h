@@ -6,6 +6,7 @@
 #include <QPixmap>
 #include "../model/MetadataReader.h"
 
+class QTimer;
 class ImageProvider;
 class FolderBrowserModel;
 
@@ -13,7 +14,7 @@ class FolderBrowserModel;
  * @brief 目录图标网格（Finder 式）
  *
  * 显示文件夹图标 + 图片缩略图：
- * - JPEG/内嵌预览：quickThumbnail 同步秒出（只加载可见范围，每 10 张 processEvents 一次）
+ * - JPEG/内嵌预览：quickThumbnail 同步解码（只加载可见范围，分块进行，块间让出事件循环）
  * - RAW 升级：requestRawThumbnail 优先级队列（优先级 = 到可见窗口中心的距离）
  * - 单击选中，双击文件夹请求进入 / 双击图片请求浏览模式
  *
@@ -65,8 +66,20 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private slots:
-    /** @brief 加载可见范围内的缩略图（滚动/重置模型/首显时触发） */
+    /**
+     * @brief 加载可见范围缩略图的防抖入口（滚动/重置模型/首显时调用）：
+     *        resize 与滚动 valueChanged 在启动布局期间会风暴式触发，
+     *        合并成一轮再实际扫描，避免同一范围被重复扫描多轮
+     */
     void loadVisibleThumbnails();
+    /** @brief 防抖到期后真正执行的一轮扫描与补载 */
+    void startThumbnailRound();
+    /**
+     * @brief 分块加载进行中的一部分（每次 ~4 张，块间经 16ms 定时器让出事件循环；
+     *        0ms 会连环触发饿死 WindowServer 事件投递 —— 鼠标/重绘全部排队，
+     *        实测启动时 scrollbar 失响应、首帧 Paint 延迟 2.7s）
+     */
+    void loadThumbnailChunk();
     /** @brief RAW 缩略图解码完成，替换缓存中的 JPEG 预览 */
     void onRawThumbnailReady(const QString &filePath, const QImage &thumb);
 
@@ -78,8 +91,15 @@ private:
     mutable QHash<QString, PhotoMetadata> m_metaCache;  // 悬停提示：路径 → 拍摄参数
     mutable MetadataReader m_reader;
     double m_zoom = 1.0;        // 缩放级别（0.5~2.0），布局与绘制的乘数
-    bool m_loading = false;     // 防止 processEvents 重入
+    bool m_loading = false;     // 分块加载在途标记（在途时的再请求置 reloadPending）
     bool m_reloadPending = false;
+    QTimer *m_debounceTimer;    // 触发防抖：resize/滚动风暴合并成一轮扫描
+
+    // 分块加载状态机（缩略图解码在主线程，块间让出事件循环避免卡 UI）：
+    // m_loadNext = -1 表示没有在途的分块循环
+    int m_loadNext = -1;        // 下一个待处理的 row
+    int m_loadLast = -1;        // 本轮的最后一个 row
+    int m_visibleCenter = 0;    // 可见中心（RAW 升级优先级用）
 };
 
 #endif // THUMBNAILGRIDVIEW_H

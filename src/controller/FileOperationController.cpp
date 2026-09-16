@@ -54,7 +54,7 @@ bool FileOperationController::copySingle(int index)
 
     emit fileCopied(sourcePath, destPath);
     // 只有真正复制成功的文件才入栈（目标已存在被跳过的不入栈）
-    m_undo->pushCopy({destPath});
+    m_undo->pushDeleteUndo({destPath});
     return true;
 }
 
@@ -111,7 +111,7 @@ int FileOperationController::copyRange(int startIndex, int endIndex)
     }
 
     emit batchCopyFinished(succeededCount, failedCount);
-    m_undo->pushCopy(copiedPaths);
+    m_undo->pushDeleteUndo(copiedPaths);
     return succeededCount;
 }
 

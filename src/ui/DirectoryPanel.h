@@ -3,6 +3,7 @@
 
 #include <QWidget>
 #include <QHBoxLayout>
+#include <QStringList>
 
 class ImageProvider;
 class AppConfig;
@@ -53,6 +54,9 @@ public:
     /** @brief 文件被删除后调用：定向失效该路径的缩略图/EXIF 缓存（转发给列表模型） */
     void invalidatePath(const QString &path);
 
+    /** @brief 剪贴板是否有内容（决定右键菜单里「粘贴」项的显隐） */
+    void setClipboardAvailable(bool available);
+
     // MainWindow 接线用
     ViewerWidget *viewer() const { return m_viewer; }
     ImageFileModel *imageModel() const { return m_imageModel; }
@@ -60,6 +64,18 @@ public:
 signals:
     /** @brief 当前目录变化（右面板 → 更新复制目标文件夹） */
     void folderChanged(const QString &path);
+
+    // === 右键菜单 / 「＋」按钮发出的操作意图（面板自身不做文件系统操作）===
+    /** @brief 请求复制这些路径到剪贴板 */
+    void copyPathsRequested(const QStringList &paths);
+    /** @brief 请求剪切这些路径到剪贴板 */
+    void cutPathsRequested(const QStringList &paths);
+    /** @brief 请求删除这些路径（移到废纸篓） */
+    void deletePathsRequested(const QStringList &paths);
+    /** @brief 请求把剪贴板内容粘贴到 targetDir */
+    void pasteRequested(const QString &targetDir);
+    /** @brief 请求在 parentDir 下新建名为 name 的文件夹 */
+    void createFolderRequested(const QString &parentDir, const QString &name);
 
 private:
     /** @brief 重建面包屑按钮（~ > Desktop > ...） */
@@ -85,14 +101,42 @@ private:
      */
     void adjustZoom(int steps);
 
-    /** @brief 切换浏览模式（切页 + 持久化） */
+    /** @brief 切换浏览模式（切页 + 持久化；切入列表时补做列宽适配） */
     void setBrowseMode(BrowseMode mode);
 
     /** @brief 设置列表缩放级别 1~3（图标尺寸/行距 + 持久化） */
     void applyListLevel(int level);
 
+    /**
+     * @brief 应用当前目录的默认列宽（名称列 = 内容宽 × 1.2，EXIF 列固定值）
+     *
+     * 只在列表模式调用：resizeColumnToContents 会触发全行 sizeHint →
+     * 同步解码整个目录的缩略图（106 张 NEF ≈ 2.2s），网格模式下树隐藏，
+     * 做这份工作是白费 —— 曾把启动拖慢到 ~3s。切到列表模式时树可见，
+     * 用户能看到列宽适配过程；且此时网格分块加载大概率已把缩略图
+     * 写入 ImageProvider 共享缓存，解码零成本。
+     */
+    void applyDefaultColumnWidths(const QString &path);
+
     /** @brief 当前浏览模式应显示的页面（根目录强制网格，见实现注释） */
     QWidget *currentBrowsePage() const;
+
+    /**
+     * @brief 弹出右键菜单（网格与文件树共用一份逻辑）
+     * @param pos      视图坐标（indexAt 直接用）
+     * @param fromTree true = 文件树，false = 图标网格
+     *
+     * 命中文件/文件夹 → 复制 / 剪切 / 删除（文件夹额外「粘贴到此文件夹」）；
+     * 命中空白处 → 新建文件夹 / 粘贴到当前目录。
+     */
+    void showContextMenu(const QPoint &pos, bool fromTree);
+
+    /** @brief 收集两个视图当前选中的路径（供右键菜单操作对象） */
+    QStringList gridSelectedPaths() const;
+    QStringList treeSelectedPaths() const;
+
+    /** @brief 弹出输入框，请求新建文件夹（「＋」按钮与右键菜单共用） */
+    void promptNewFolder();
 
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -110,8 +154,11 @@ private:
     ViewerWidget *m_viewer;
 
     bool m_nameWidthApplied = false;  // 当前目录是否已设置过默认列宽（用户拖动后保留）
+    bool m_folderScanDone = false;    // 当前目录是否已 directoryLoaded（列宽适配的前提）
+    bool m_clipboardAvailable = false;  // 剪贴板非空 → 右键菜单显示「粘贴」
 
     QHBoxLayout *m_breadcrumbLayout;
+    QToolButton *m_newFolderBtn;    // 顶栏「＋」：新建文件夹
     QToolButton *m_modeToggleBtn;   // 目录浏览 ↔ 图片浏览
     QStackedWidget *m_stack;
     QWidget *m_emptyPage;

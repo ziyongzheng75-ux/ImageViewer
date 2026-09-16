@@ -21,6 +21,15 @@
 // 缩放时直接对大图做绘制缩放，不重新读取文件 —— 否则每次缩放 RAW 都要重新解码
 static const int kThumbMaxSize = 640;
 
+// 块间间隔：给事件循环留出窗口处理鼠标/重绘。0ms 单发定时器在处理期间会
+// 重新标记 Qt 的 posted-events 源，CFRunLoop 连环执行、从不回到 WindowServer
+// 事件投递 —— 实测启动时 scrollbar 失响应、首帧 Paint 延迟 2.7s
+static const int kChunkGapMs = 16;
+
+// 扫描触发防抖：resize / 滚动 valueChanged 在启动布局期间风暴式触发，
+// 合并成一轮，避免同一可见范围被重复扫描多轮
+static const int kLoadDebounceMs = 50;
+
 // 单元格布局基准值：「日」字格（上格 icon 固定高，下格名字行数自适应）。
 // 实际尺寸 = 基准值 × 当前缩放级别（view->zoomFactor()），边距不随缩放变化。
 static const int CELL_W_BASE  = 170;
@@ -226,7 +235,8 @@ ThumbnailGridView::ThumbnailGridView(ImageProvider *provider, QWidget *parent)
     setFlow(QListView::LeftToRight);
     setResizeMode(QListView::Adjust);
     setMovement(QListView::Static);
-    setSelectionMode(QAbstractItemView::SingleSelection);
+    // 扩展选择：⌘/Ctrl 点选多项、Shift 选范围（右键批量复制/剪切/删除的前提）
+    setSelectionMode(QAbstractItemView::ExtendedSelection);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setDragEnabled(false);
     // 不设 uniformItemSizes：格子高度随名字行数变化（「日」字格）
@@ -246,6 +256,13 @@ ThumbnailGridView::ThumbnailGridView(ImageProvider *provider, QWidget *parent)
 
     connect(m_provider, &ImageProvider::rawThumbnailReady,
             this, &ThumbnailGridView::onRawThumbnailReady);
+
+    // 触发防抖：valueChanged / resizeEvent 风暴合并成一轮扫描（见 kLoadDebounceMs）
+    m_debounceTimer = new QTimer(this);
+    m_debounceTimer->setSingleShot(true);
+    m_debounceTimer->setInterval(kLoadDebounceMs);
+    connect(m_debounceTimer, &QTimer::timeout,
+            this, &ThumbnailGridView::startThumbnailRound);
 }
 
 void ThumbnailGridView::setFolderModel(FolderBrowserModel *model)
@@ -257,9 +274,14 @@ void ThumbnailGridView::setFolderModel(FolderBrowserModel *model)
     setModel(model);
 
     if (model) {
-        // modelReset 改延迟触发：模型常在 MainWindow 构造期 setFolder，
-        // 同步触发会重入事件循环（详见 loadVisibleThumbnails 注释）
+        // modelReset 延迟触发：模型常在 MainWindow 构造期 setFolder，
+        // 此时窗口尚未布局，indexAt 拿不到可见范围（loadVisibleThumbnails
+        // 内部有防抖，事件循环运行后才真正开始扫描）
         connect(model, &QAbstractItemModel::modelReset, this, [this]() {
+            // 终止在途分块循环：行号已指向新模型，继续跑会串图
+            m_loadNext = m_loadLast = -1;
+            m_loading = false;
+            m_reloadPending = false;
             QTimer::singleShot(0, this, &ThumbnailGridView::loadVisibleThumbnails);
         });
     }
@@ -370,7 +392,14 @@ void ThumbnailGridView::setZoom(double zoom)
 
 void ThumbnailGridView::loadVisibleThumbnails()
 {
-    // processEvents 期间可能重入（滚动/重绘触发），标记待补载
+    // 防抖入口：滚动 valueChanged / resizeEvent 在启动布局期间风暴式触发，
+    // 每次调用重启 50ms 单发定时器，到期只跑最后一轮（详见 kLoadDebounceMs）
+    m_debounceTimer->start();
+}
+
+void ThumbnailGridView::startThumbnailRound()
+{
+    // 分块循环在途时可能再触发（滚动/重绘/缩放），标记待补载，本轮结束后重算
     if (m_loading) {
         m_reloadPending = true;
         return;
@@ -411,31 +440,9 @@ void ThumbnailGridView::loadVisibleThumbnails()
     first = qMax(0, first - 40);
     last = qMin(m_model->count() - 1, last + 40);
 
-    int visibleCenter = (first + last) / 2;
-
-    // 固定最大尺寸：缩放时复用缓存，不重新读取
-    const int maxSize = kThumbMaxSize;
-
-    for (int row = first; row <= last; ++row) {
-        if (m_model->isFolderAt(row))
-            continue;
-
-        const QString path = m_model->filePathAt(row);
-
-        // JPEG/内嵌预览：同步秒出
-        // （刻意不 processEvents：该函数可能在 MainWindow 构造期经
-        //   modelReset 触发，重入事件循环会在控件未就绪时刷新视图，
-        //   破坏 QWidget children 列表 —— 曾导致启动崩溃）
-        if (!m_thumbCache.contains(path)) {
-            QImage img = m_provider->quickThumbnail(path, maxSize);
-            if (!img.isNull())
-                m_thumbCache.insert(path, QPixmap::fromImage(img));
-        }
-
-        // RAW 升级：后台优先级队列（距可见中心越近优先级越高）
-        m_provider->requestRawThumbnail(path, maxSize,
-                                        qAbs(row - visibleCenter));
-    }
+    m_loadNext = first;
+    m_loadLast = last;
+    m_visibleCenter = (first + last) / 2;
 
     // 预读可见行 EXIF（后台线程）：悬停提示零等待。
     // 若等到悬停时才同步解析（exiv2 打开文件），首次悬停每张图会卡几十 ms。
@@ -460,12 +467,61 @@ void ThumbnailGridView::loadVisibleThumbnails()
         });
     }
 
-    m_loading = false;
+    // 缩略图解码分块异步：排队到事件循环后再开始，块间留 kChunkGapMs 窗口
+    // 让出主线程，窗口事件（鼠标/重绘）正常投递，缩略图流式填充。
+    // （刻意不 processEvents：MainWindow 构造期重入事件循环会破坏
+    //   QWidget children 列表，曾导致启动崩溃；排队调用不重入，安全）
+    QTimer::singleShot(kChunkGapMs, this, &ThumbnailGridView::loadThumbnailChunk);
+}
+
+void ThumbnailGridView::loadThumbnailChunk()
+{
+    if (!m_model || m_loadNext < 0) {
+        // 在途循环已被 modelReset 终止（行号已失效），静默退出
+        m_loading = false;
+        return;
+    }
+
+    // 每块 4 张：实测每张 ~25-40ms，一块 ≈100-160ms，UI 保持响应
+    const int kChunkSize = 4;
+    const int maxSize = kThumbMaxSize;
+
+    int processed = 0;
+    while (m_loadNext <= m_loadLast && processed < kChunkSize) {
+        const int row = m_loadNext++;
+        if (row >= m_model->count())
+            break;   // 模型已被替换（modelReset 的连接会清空状态）
+        if (m_model->isFolderAt(row))
+            continue;
+
+        const QString path = m_model->filePathAt(row);
+
+        // JPEG/内嵌预览：同步解码，单张 ~几十 ms
+        if (!m_thumbCache.contains(path)) {
+            QImage img = m_provider->quickThumbnail(path, maxSize);
+            if (!img.isNull())
+                m_thumbCache.insert(path, QPixmap::fromImage(img));
+        }
+
+        // RAW 升级：后台优先级队列（距可见中心越近优先级越高）
+        m_provider->requestRawThumbnail(path, maxSize,
+                                        qAbs(row - m_visibleCenter));
+        ++processed;
+    }
+
     viewport()->update();
 
+    if (m_loadNext <= m_loadLast && m_loadNext < m_model->count()) {
+        QTimer::singleShot(kChunkGapMs, this, &ThumbnailGridView::loadThumbnailChunk);
+        return;
+    }
+
+    // 本轮完成
+    m_loadNext = m_loadLast = -1;
+    m_loading = false;
     if (m_reloadPending) {
         m_reloadPending = false;
-        QTimer::singleShot(0, this, &ThumbnailGridView::loadVisibleThumbnails);
+        loadVisibleThumbnails();
     }
 }
 

@@ -21,7 +21,7 @@ set(LibRaw_LIBRARY "$ENV{HOME}/miniconda3/lib/libraw_r.dylib")
 
 # === 源文件 ===
 add_executable(ImageViewer
-    src/main.cpp
+    src/main.mm
     src/model/ImageFileModel.cpp
     src/model/ImageProvider.cpp
     src/model/AppConfig.cpp
@@ -39,6 +39,7 @@ add_executable(ImageViewer
     src/controller/NavigationController.cpp
     src/controller/FileOperationController.cpp
     src/controller/UndoManager.cpp
+    src/controller/FileActionController.cpp
 )
 
 # === 链接库 ===

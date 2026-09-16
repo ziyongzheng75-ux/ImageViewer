@@ -21,6 +21,10 @@
 #include <QDir>
 #include <QStorageInfo>
 #include <QWheelEvent>
+#include <QMenu>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QItemSelectionModel>
 
 namespace {
 // 系统盘在面包屑中的显示名：跟随实际卷名（macOS 默认 "Macintosh HD"）
@@ -70,9 +74,20 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     m_modeToggleBtn->setCursor(Qt::PointingHandCursor);
     m_modeToggleBtn->setEnabled(false);
 
+    // 「＋」新建文件夹：网格满铺时没有空白可落脚右键，这是常驻入口
+    m_newFolderBtn = new QToolButton(this);
+    m_newFolderBtn->setText(QStringLiteral("＋"));
+    m_newFolderBtn->setFont(modeFont);
+    m_newFolderBtn->setAutoRaise(true);
+    m_newFolderBtn->setToolTip(QStringLiteral("新建文件夹"));
+    m_newFolderBtn->setCursor(Qt::PointingHandCursor);
+    m_newFolderBtn->setEnabled(false);
+    connect(m_newFolderBtn, &QToolButton::clicked, this, [this]() { promptNewFolder(); });
+
     auto *topLayout = new QHBoxLayout;
     topLayout->setContentsMargins(6, 4, 6, 4);
     topLayout->addLayout(m_breadcrumbLayout);
+    topLayout->addWidget(m_newFolderBtn);
     topLayout->addWidget(m_modeToggleBtn);
 
     // === 空状态页 ===
@@ -107,6 +122,11 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
             this, &DirectoryPanel::enterViewerMode);
     connect(m_grid, &ThumbnailGridView::folderActivated,
             this, &DirectoryPanel::setFolder);
+    // 右键菜单（pos 为 viewport 坐标，可直接喂给 indexAt）
+    m_grid->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_grid, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        showContextMenu(pos, false);
+    });
     m_gridPage = m_grid;
 
     // === 文件树页 ===
@@ -141,26 +161,23 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
         else
             enterViewerMode(path);
     });
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        showContextMenu(pos, true);
+    });
     // 列默认宽度：Name = 内容宽度 × 2，快门/光圈/ISO 固定默认。
     // QFileSystemModel 是异步扫描：setFolder 同步期数据未就绪取不到内容宽度，
     // 必须等 directoryLoaded（目录扫描完成）再适配；
-    // 同一目录只设置一次 —— 用户拖动后的宽度保留，进入新目录时恢复默认
+    // 同一目录只设置一次 —— 用户拖动后的宽度保留，进入新目录时恢复默认。
+    // 注意：只在列表模式做（resizeColumnToContents 会同步解码全目录缩略图，
+    // 网格模式下树隐藏，纯属浪费启动时间 —— 见 applyDefaultColumnWidths 注释）
     connect(m_fsModel, &QFileSystemModel::directoryLoaded, this, [this](const QString &path) {
-        if (path != m_currentFolder || m_nameWidthApplied)
+        if (path != m_currentFolder)
             return;
-        m_nameWidthApplied = true;
-        m_tree->resizeColumnToContents(0);
-        const int contentW = m_tree->columnWidth(0);
-        if (contentW > 0)
-            m_tree->setColumnWidth(0, qRound(contentW * 1.2));  // 内容宽 ×1.2（原 ×2 缩小 2/5）
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifShutter, 70);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifAperture, 60);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifIso, 60);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifCamera, 90);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifLens, 150);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifFocalLength, 65);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifExposureBias, 70);
-        m_tree->setColumnWidth(ExifFileSystemModel::ExifDateTimeOriginal, 145);
+        m_folderScanDone = true;
+        if (m_nameWidthApplied || m_browseMode != BrowseMode::List)
+            return;
+        applyDefaultColumnWidths(path);
     });
     m_treePage = m_tree;
 
@@ -221,6 +238,7 @@ void DirectoryPanel::setFolder(const QString &path)
     m_tree->setRootIndex(m_fsModel->index(m_currentFolder));
     m_fsModel->clearThumbnailCaches();   // 换目录：清缩略图缓存，避免串图
     m_nameWidthApplied = false;   // 进入新目录 → 恢复默认列宽（本目录内用户拖动后保留）
+    m_folderScanDone = false;
 
     rebuildBreadcrumb();
     m_viewerMode = false;
@@ -261,6 +279,135 @@ void DirectoryPanel::invalidatePath(const QString &path)
     m_fsModel->invalidatePath(path);
 }
 
+void DirectoryPanel::setClipboardAvailable(bool available)
+{
+    m_clipboardAvailable = available;   // 下次右键时生效（菜单是即时构建的）
+}
+
+// ═══════════════════════════════════════════════════════════
+// 右键菜单：复制 / 剪切 / 粘贴 / 删除 / 新建文件夹
+// ═══════════════════════════════════════════════════════════
+
+void DirectoryPanel::showContextMenu(const QPoint &pos, bool fromTree)
+{
+    if (m_viewerMode || m_currentFolder.isEmpty())
+        return;
+
+    // 命中的项与选中集：点在未选中项上 → 先把它变成唯一选中（文件管理器惯例），
+    // 点在已选中项上 → 保留多选，整批操作
+    bool hitItem = false;
+    bool hitFolder = false;
+    QString hitFolderPath;
+    QStringList selected;
+
+    if (fromTree) {
+        const QModelIndex idx = m_tree->indexAt(pos);
+        if (idx.isValid()) {
+            hitItem = true;
+            hitFolder = m_fsModel->isDir(idx);
+            hitFolderPath = m_fsModel->filePath(idx);
+            if (!m_tree->selectionModel()->isSelected(idx))
+                m_tree->setCurrentIndex(idx);   // 清空多选，只选这一项
+        }
+        selected = treeSelectedPaths();
+    } else {
+        const QModelIndex idx = m_grid->indexAt(pos);
+        if (idx.isValid()) {
+            hitItem = true;
+            hitFolder = m_browseModel->isFolderAt(idx.row());
+            hitFolderPath = m_browseModel->filePathAt(idx.row());
+            if (!m_grid->selectionModel()->isSelected(idx))
+                m_grid->setCurrentIndex(idx);
+        }
+        selected = gridSelectedPaths();
+    }
+
+    QMenu menu(this);
+
+    if (hitItem) {
+        QAction *copyAct = menu.addAction(QStringLiteral("复制"));
+        QAction *cutAct  = menu.addAction(QStringLiteral("剪切"));
+        if (hitFolder && m_clipboardAvailable) {
+            menu.addSeparator();
+            QAction *pasteIntoAct =
+                menu.addAction(QStringLiteral("粘贴到此文件夹"));
+            connect(pasteIntoAct, &QAction::triggered, this, [this, hitFolderPath]() {
+                emit pasteRequested(hitFolderPath);
+            });
+        }
+        menu.addSeparator();
+        QAction *deleteAct = menu.addAction(QStringLiteral("删除"));
+
+        connect(copyAct, &QAction::triggered, this, [this, selected]() {
+            emit copyPathsRequested(selected);
+        });
+        connect(cutAct, &QAction::triggered, this, [this, selected]() {
+            emit cutPathsRequested(selected);
+        });
+        connect(deleteAct, &QAction::triggered, this, [this, selected]() {
+            emit deletePathsRequested(selected);
+        });
+        copyAct->setEnabled(!selected.isEmpty());
+        cutAct->setEnabled(!selected.isEmpty());
+        deleteAct->setEnabled(!selected.isEmpty());
+    } else {
+        // 空白处：新建文件夹 + 粘贴到当前目录
+        QAction *newAct = menu.addAction(QStringLiteral("新建文件夹"));
+        connect(newAct, &QAction::triggered, this, [this]() { promptNewFolder(); });
+
+        if (m_clipboardAvailable) {
+            menu.addSeparator();
+            QAction *pasteAct = menu.addAction(QStringLiteral("粘贴到当前目录"));
+            const QString target = m_currentFolder;
+            connect(pasteAct, &QAction::triggered, this, [this, target]() {
+                emit pasteRequested(target);
+            });
+        }
+    }
+
+    // pos 是 viewport 坐标，弹菜单要换算成全局坐标
+    auto *view = fromTree ? static_cast<QAbstractScrollArea *>(m_tree)
+                          : static_cast<QAbstractScrollArea *>(m_grid);
+    menu.exec(view->viewport()->mapToGlobal(pos));
+}
+
+QStringList DirectoryPanel::gridSelectedPaths() const
+{
+    QStringList paths;
+    const QModelIndexList rows = m_grid->selectionModel()->selectedIndexes();
+    for (const QModelIndex &idx : rows) {
+        const QString path = m_browseModel->filePathAt(idx.row());
+        if (!path.isEmpty() && !paths.contains(path))
+            paths << path;
+    }
+    return paths;
+}
+
+QStringList DirectoryPanel::treeSelectedPaths() const
+{
+    QStringList paths;
+    const QModelIndexList rows = m_tree->selectionModel()->selectedRows(0);
+    for (const QModelIndex &idx : rows) {
+        const QString path = m_fsModel->filePath(idx);
+        if (!path.isEmpty() && !paths.contains(path))
+            paths << path;
+    }
+    return paths;
+}
+
+void DirectoryPanel::promptNewFolder()
+{
+    if (m_currentFolder.isEmpty())
+        return;
+
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("新建文件夹"), QStringLiteral("文件夹名称："),
+        QLineEdit::Normal, QStringLiteral("未命名文件夹"), &ok);
+    if (ok && !name.trimmed().isEmpty())
+        emit createFolderRequested(m_currentFolder, name.trimmed());
+}
+
 // ═══════════════════════════════════════════════════════════
 // 缩放阶梯（Ctrl+滚轮）：网格 ↔ 列表 无缝过渡
 // ═══════════════════════════════════════════════════════════
@@ -296,6 +443,32 @@ void DirectoryPanel::setBrowseMode(BrowseMode mode)
     m_config->setBrowseModeIsGrid(mode == BrowseMode::Grid);
     if (!m_viewerMode && !m_currentFolder.isEmpty())
         m_stack->setCurrentWidget(currentBrowsePage());
+
+    // 切入列表模式：若目录扫描已完成且列宽还没适配过（启动时在网格模式
+    // 跳过了），现在补做；扫描未完成则由 directoryLoaded 的连接兜底
+    if (mode == BrowseMode::List && m_folderScanDone
+        && !m_nameWidthApplied && !m_currentFolder.isEmpty())
+        applyDefaultColumnWidths(m_currentFolder);
+}
+
+void DirectoryPanel::applyDefaultColumnWidths(const QString &path)
+{
+    if (m_nameWidthApplied || path != m_currentFolder)
+        return;
+
+    m_tree->resizeColumnToContents(0);
+    const int contentW = m_tree->columnWidth(0);
+    if (contentW > 0)
+        m_tree->setColumnWidth(0, qRound(contentW * 1.2));  // 内容宽 ×1.2（原 ×2 缩小 2/5）
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifShutter, 70);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifAperture, 60);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifIso, 60);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifCamera, 90);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifLens, 150);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifFocalLength, 65);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifExposureBias, 70);
+    m_tree->setColumnWidth(ExifFileSystemModel::ExifDateTimeOriginal, 145);
+    m_nameWidthApplied = true;
 }
 
 QWidget *DirectoryPanel::currentBrowsePage() const
@@ -422,6 +595,9 @@ void DirectoryPanel::updateModeButton()
     for (int i = 0; i < m_browseModel->count() && !hasImages; ++i)
         hasImages = !m_browseModel->isFolderAt(i);
     m_modeToggleBtn->setEnabled(hasImages);
+
+    // 新建文件夹：只要在浏览某个目录即可用（空目录也该能建）
+    m_newFolderBtn->setEnabled(!m_viewerMode && !m_currentFolder.isEmpty());
 }
 
 QString DirectoryPanel::selectedImagePath() const

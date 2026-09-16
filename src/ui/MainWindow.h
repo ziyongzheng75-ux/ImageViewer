@@ -6,6 +6,7 @@
 class AppConfig;
 class ImageProvider;
 class DirectoryPanel;
+class FileActionController;
 class FileOperationController;
 class NavigationController;
 class PanelHandle;
@@ -48,6 +49,7 @@ private:
     PanelHandle *m_handle;
     UndoManager *m_undo;
     FileOperationController *m_fileOps;
+    FileActionController *m_fileActions;  // 右键菜单：剪贴板/粘贴/删除/新建
     NavigationController *m_nav;  // 左面板 ViewerWidget 内部控制器（引用）
 };
 

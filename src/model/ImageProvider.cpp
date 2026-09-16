@@ -1,5 +1,6 @@
 #include "ImageProvider.h"
 #include <QImageReader>
+#include <QBuffer>
 #include <QFileInfo>
 #include <QDir>
 #include <QtConcurrent/QtConcurrentRun>
@@ -58,8 +59,9 @@ QImage ImageProvider::quickThumbnail(const QString &filePath, int maxSize)
     }
 
     // RAW 内嵌预览读取失败，或者本身就是普通图片 → 用 Qt 直接读
+    // （解码时缩到 2× 目标尺寸，全量解码后再缩放慢数倍）
     if (result.isNull()) {
-        result = loadGenericImage(filePath);
+        result = loadGenericImage(filePath, maxSize * 2);
         if (!result.isNull() && (result.width() > maxSize || result.height() > maxSize)) {
             result = result.scaled(maxSize, maxSize,
                                    Qt::KeepAspectRatio, Qt::SmoothTransformation);
@@ -78,13 +80,19 @@ QImage ImageProvider::quickThumbnail(const QString &filePath, int maxSize)
 
 void ImageProvider::requestFullImage(const QString &filePath)
 {
-    // 如果已经缓存了完整图，直接发射信号
+    // 缓存命中：锁内只取副本，锁外再发射信号。
+    // 发射期间槽函数可能重入调用本类并再次锁 m_cacheMutex（imageChanged → requestHalfSize），
+    // 持锁发射会造成同线程死锁。
+    QImage cached;
     {
         QMutexLocker lock(&m_cacheMutex);
-        if (m_cache.contains(filePath) && !m_cache[filePath].fullImage.isNull()) {
-            emit fullImageReady(filePath, m_cache[filePath].fullImage);
-            return;
-        }
+        auto it = m_cache.find(filePath);
+        if (it != m_cache.end() && !it->fullImage.isNull())
+            cached = it->fullImage;
+    }
+    if (!cached.isNull()) {
+        emit fullImageReady(filePath, cached);
+        return;
     }
 
     // 后台线程解码
@@ -428,16 +436,23 @@ QImage ImageProvider::loadEmbeddedPreview(const QString &filePath, int maxSize)
         return {};
     }
 
-    // 提取内嵌的 JPEG 预览
+    // 提取内嵌的 JPEG 预览。NEF 的内嵌预览是全尺寸 JPEG（6048×4024），
+    // 全量解码后再缩放很慢 —— 解码时直接缩到 2× 目标尺寸（QImageReader
+    // 按需解码），最后一步 Smooth 缩到目标尺寸保画质
     if (raw.imgdata.thumbnail.tformat != LIBRAW_THUMBNAIL_JPEG) {
         return {};
     }
 
-    QImage img = QImage::fromData(
-        QByteArray::fromRawData(
-            reinterpret_cast<const char *>(raw.imgdata.thumbnail.thumb),
-            static_cast<int>(raw.imgdata.thumbnail.tlength))
-    );
+    QByteArray jpegBytes = QByteArray::fromRawData(
+        reinterpret_cast<const char *>(raw.imgdata.thumbnail.thumb),
+        static_cast<int>(raw.imgdata.thumbnail.tlength));
+    QBuffer buf(&jpegBytes);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf);
+    const QSize full = reader.size();
+    if (full.isValid() && (full.width() > maxSize * 2 || full.height() > maxSize * 2))
+        reader.setScaledSize(full.scaled(maxSize * 2, maxSize * 2, Qt::KeepAspectRatio));
+    QImage img = reader.read();
 
     if (img.isNull()) {
         return {};
@@ -574,9 +589,15 @@ QImage ImageProvider::loadHalfSizeRaw(const QString &filePath, int maxSize)
     return result;
 }
 
-QImage ImageProvider::loadGenericImage(const QString &filePath)
+QImage ImageProvider::loadGenericImage(const QString &filePath, int maxSize)
 {
     QImageReader reader(filePath);
     reader.setAutoTransform(true);  // 自动旋转（EXIF Orientation）
+    if (maxSize > 0) {
+        // 解码时直接缩到目标尺寸内（autoTransform 在 read 后仍会应用）
+        const QSize full = reader.size();
+        if (full.isValid() && (full.width() > maxSize || full.height() > maxSize))
+            reader.setScaledSize(full.scaled(maxSize, maxSize, Qt::KeepAspectRatio));
+    }
     return reader.read();
 }
