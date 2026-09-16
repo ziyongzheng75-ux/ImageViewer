@@ -9,6 +9,7 @@
 class ImageProvider;
 class MetadataOverlay;
 class MetadataReader;
+class QPainter;
 
 /**
  * @brief 主预览区域控件
@@ -64,6 +65,9 @@ private:
 
     /** 计算使图片恰好适合视图的基础缩放比 */
     double computeFitScale() const;
+
+    /** @brief 背景右上角绘制当前文件名（中灰色，低调但可读） */
+    void paintFileName(QPainter &painter);
 
     /// 触发重绘
     void render();

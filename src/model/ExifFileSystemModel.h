@@ -18,8 +18,11 @@ class ImageProvider;
  * 元数据按需读取 + 缓存（同一文件只读一次），无数据的文件/文件夹显示空。
  *
  * 第 0 列 DecorationRole：文件显示真实缩略图（不再是通用文件图标）。
- * 内嵌预览/Qt 直读同步秒出；RAW 无内嵌预览则排队后台解码（rawThumbnailReady
- * 异步更新），加载期间显示灰色占位。
+ * 内嵌预览/Qt 直读在后台线程异步解码（QtConcurrent），完成后 dataChanged
+ * 流式刷新，解码期间显示通用文件图标；RAW 无内嵌预览则排队后台解码
+ * （rawThumbnailReady 异步更新），加载期间显示灰色占位。
+ * 严禁主线程同步解码：QTreeView::updateGeometries 为算滚动条高度会对
+ * 每一行取 DecorationRole，全文件夹同步解码会把 UI 冻住数秒。
  */
 class ExifFileSystemModel : public QFileSystemModel
 {
@@ -63,8 +66,9 @@ private:
     /** 读取并缓存路径的元数据（重复请求不读盘；无 EXIF 返回空结构） */
     const PhotoMetadata &metadataFor(const QString &path) const;
 
-    /** 第 0 列装饰图：缓存命中直接返回；未命中同步取内嵌预览；
-     *  RAW 无预览则排队后台解码并返回灰色占位；文件夹返回空（走基类文件夹图标） */
+    /** 第 0 列装饰图：缓存命中直接返回；未命中排队后台解码（本次返回空，
+     *  走基类通用文件图标）；RAW 无预览解码失败后显示灰色占位；
+     *  文件夹返回空（走基类文件夹图标） */
     QPixmap thumbnailFor(const QString &path) const;
 
     ImageProvider *m_provider = nullptr;
@@ -72,6 +76,7 @@ private:
     mutable QHash<QString, QImage>  m_thumbSrcCache;   // 源图（固定最大尺寸，级别切换常驻）
     mutable QHash<QString, QPixmap> m_thumbDrawCache;  // 按当前级别缩放的绘制图
     mutable QSet<QString> m_thumbMiss;                 // 无内嵌预览的 RAW（避免反复开文件）
+    mutable QSet<QString> m_thumbPending;              // 后台解码在途（避免重复排队）
 
     MetadataReader m_reader;
     mutable QHash<QString, PhotoMetadata> m_metaCache;

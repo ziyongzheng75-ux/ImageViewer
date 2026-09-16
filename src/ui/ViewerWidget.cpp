@@ -163,7 +163,8 @@ void ViewerWidget::setCurrentIndex(int index)
 
     m_currentIndex = index;
     m_preview->showImage(m_model->filePathAt(index));
-    // 缩略图同步由 imageChanged 信号自动处理（见 ctor 中的连接）
+    // 缩略图条选中框跟随（selectIndex 不发射信号，无循环风险）
+    m_strip->selectIndex(index);
 
     // 单向同步导航控制器（区间标记依赖当前索引）
     m_nav->goToIndex(index);

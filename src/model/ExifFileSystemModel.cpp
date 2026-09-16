@@ -3,6 +3,8 @@
 
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QPointer>
+#include <QtConcurrent/QtConcurrentRun>
 
 // 列表缩略图源图固定最大尺寸：最大级别 72px × dpr(2) = 144px
 static const int kThumbSrcMax = 144;
@@ -139,24 +141,47 @@ QPixmap ExifFileSystemModel::thumbnailFor(const QString &path) const
         return *it;
 
     QImage src = m_thumbSrcCache.value(path);
-    if (src.isNull() && !m_thumbMiss.contains(path) && m_provider) {
-        // 同步取内嵌预览 / Qt 直读（秒出）；失败说明是 RAW 无内嵌预览
-        src = m_provider->quickThumbnail(path, kThumbSrcMax);
-        if (!src.isNull()) {
-            m_thumbSrcCache.insert(path, src);
-        } else {
-            // 排队后台解码，本次返回灰色占位（与网格占位同色）
-            m_thumbMiss.insert(path);
-            m_provider->requestRawThumbnail(path, kThumbSrcMax, 0);
+    if (src.isNull() && !m_thumbMiss.contains(path) && !m_thumbPending.contains(path)) {
+        // 未解码：排队后台解码，本次返回空（通用文件图标），完成后 dataChanged 重绘。
+        // 严禁主线程同步解码 —— QTreeView::updateGeometries 为算滚动条高度会对
+        // 每一行取 DecorationRole，全文件夹同步解码内嵌预览会把 UI 冻住数秒
+        // （实测 108 张 NEF：主线程 100% 占用超过 1.5s）
+        m_thumbPending.insert(path);
+        ImageProvider *provider = m_provider;
+        QPointer<ExifFileSystemModel> guard(const_cast<ExifFileSystemModel *>(this));
+        (void)QtConcurrent::run([guard, provider, path]() {
+            if (!guard || !provider)
+                return;
+            QImage img = provider->quickThumbnail(path, kThumbSrcMax);
+            QMetaObject::invokeMethod(guard, [guard, provider, path, img]() {
+                if (!guard)
+                    return;
+                guard->m_thumbPending.remove(path);
+                if (img.isNull()) {
+                    // 无内嵌预览的 RAW：灰色占位 + 排队后台 RAW 解码（同旧行为）
+                    guard->m_thumbMiss.insert(path);
+                    provider->requestRawThumbnail(path, kThumbSrcMax, 0);
+                } else {
+                    guard->m_thumbSrcCache.insert(path, img);
+                }
+                const QModelIndex idx = guard->index(path);
+                if (idx.isValid())
+                    emit guard->dataChanged(idx, idx, { Qt::DecorationRole });
+            }, Qt::QueuedConnection);
+        });
+        return {};
+    }
+
+    if (src.isNull()) {
+        // 解码失败（无内嵌预览的 RAW）：灰色占位（与网格占位同色）
+        if (m_thumbMiss.contains(path)) {
             QPixmap ph(px);
             ph.fill(QColor(58, 58, 58));
             ph.setDevicePixelRatio(dpr);
             return ph;
         }
-    }
-
-    if (src.isNull())
         return {};
+    }
 
     QPixmap out = QPixmap::fromImage(src).scaled(px, Qt::KeepAspectRatio,
                                                  Qt::SmoothTransformation);

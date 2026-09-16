@@ -4,12 +4,14 @@
 #include "MetadataOverlay.h"
 
 #include <QPainter>
+#include <QFontMetrics>
 #include <QPaintEvent>
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QResizeEvent>
 #include <QShortcut>
+#include <QFileInfo>
 #include <QtMath>
 
 // ═══════════════════════════════════════════════════════════
@@ -119,8 +121,10 @@ void MainPreview::paintEvent(QPaintEvent * /*event*/)
     // 黑色背景
     painter.fillRect(rect(), Qt::black);
 
-    if (m_currentImage.isNull())
+    if (m_currentImage.isNull()) {
+        paintFileName(painter);
         return;
+    }
 
     // 计算实际缩放倍率
     const double baseScale = computeFitScale();
@@ -134,6 +138,9 @@ void MainPreview::paintEvent(QPaintEvent * /*event*/)
     const double cy = (height() - imgH) / 2.0 + m_offset.y();
 
     painter.drawImage(QRectF(cx, cy, imgW, imgH), m_currentImage);
+
+    // 文件名画在最上层：图片放大滑到右上角时，阴影保证名字仍可读
+    paintFileName(painter);
 }
 
 void MainPreview::wheelEvent(QWheelEvent *event)
@@ -288,6 +295,33 @@ double MainPreview::computeFitScale() const
     const double scaleX = static_cast<double>(width())  / m_currentImage.width();
     const double scaleY = static_cast<double>(height()) / m_currentImage.height();
     return qMin(scaleX, scaleY);
+}
+
+void MainPreview::paintFileName(QPainter &painter)
+{
+    if (m_currentFilePath.isEmpty())
+        return;
+
+    const QString name = QFileInfo(m_currentFilePath).fileName();
+
+    // 13px 与 MetadataOverlay 一致；中灰 #909090——黑底上清晰可读但不高调
+    QFont nameFont;
+    nameFont.setPixelSize(13);
+    painter.setFont(nameFont);
+
+    // 长名截断到控件宽度一半，中间省略保留首尾（扩展名仍可见）
+    const QString elided = QFontMetrics(nameFont).elidedText(
+        name, Qt::ElideMiddle, qMax(width() / 2, 160));
+
+    // 距上边/右边 12px（与 MetadataOverlay 的 kEdgeOffset 一致）
+    const QRect textRect(0, 12, width() - 12, height() - 12);
+
+    // 一层半透明黑阴影：黑底上看不出来，图片垫底时保证可读
+    painter.setPen(QColor(0, 0, 0, 150));
+    painter.drawText(textRect.translated(1, 1),
+                     Qt::AlignTop | Qt::AlignRight, elided);
+    painter.setPen(QColor(0x90, 0x90, 0x90));
+    painter.drawText(textRect, Qt::AlignTop | Qt::AlignRight, elided);
 }
 
 void MainPreview::render()

@@ -422,16 +422,19 @@ void ImageProvider::stopHalfSizeWorker()
 
 QImage ImageProvider::loadEmbeddedPreview(const QString &filePath, int maxSize)
 {
-    LibRaw raw;
-    int ret = raw.open_file(filePath.toUtf8().constData());
+    // 堆分配：libraw_output_params_t 内含 6×64KB gamma 查表（约 384KB），
+    // 栈上创建会撑爆线程池的 512KB 栈 —— QtConcurrent 异步缩略图在池线程执行，
+    // 函数入口栈探测直接越界 SIGBUS（与 loadFullRaw 同为堆分配）
+    auto raw = std::make_unique<LibRaw>();
+    int ret = raw->open_file(filePath.toUtf8().constData());
     if (ret != LIBRAW_SUCCESS) {
         return {};
     }
 
     // 读取方向信息（open_file 后已可用），用于旋转竖拍图
-    int flip = raw.imgdata.sizes.flip;
+    int flip = raw->imgdata.sizes.flip;
 
-    ret = raw.unpack_thumb();
+    ret = raw->unpack_thumb();
     if (ret != LIBRAW_SUCCESS) {
         return {};
     }
@@ -439,13 +442,13 @@ QImage ImageProvider::loadEmbeddedPreview(const QString &filePath, int maxSize)
     // 提取内嵌的 JPEG 预览。NEF 的内嵌预览是全尺寸 JPEG（6048×4024），
     // 全量解码后再缩放很慢 —— 解码时直接缩到 2× 目标尺寸（QImageReader
     // 按需解码），最后一步 Smooth 缩到目标尺寸保画质
-    if (raw.imgdata.thumbnail.tformat != LIBRAW_THUMBNAIL_JPEG) {
+    if (raw->imgdata.thumbnail.tformat != LIBRAW_THUMBNAIL_JPEG) {
         return {};
     }
 
     QByteArray jpegBytes = QByteArray::fromRawData(
-        reinterpret_cast<const char *>(raw.imgdata.thumbnail.thumb),
-        static_cast<int>(raw.imgdata.thumbnail.tlength));
+        reinterpret_cast<const char *>(raw->imgdata.thumbnail.thumb),
+        static_cast<int>(raw->imgdata.thumbnail.tlength));
     QBuffer buf(&jpegBytes);
     buf.open(QIODevice::ReadOnly);
     QImageReader reader(&buf);

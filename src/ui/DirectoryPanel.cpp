@@ -132,6 +132,10 @@ DirectoryPanel::DirectoryPanel(ImageProvider *provider, AppConfig *config,
     // === 文件树页 ===
     m_tree = new QTreeView(this);
     m_tree->setModel(m_fsModel);
+    // 行高统一（图标尺寸固定 + 单行文本）：滚动条高度 O(1) 计算，不再逐行取
+    // DecorationRole —— 否则 QTreeView::updateGeometries 为算滚动条会对全文件夹
+    // 每一行取图标，触发主线程同步解码冻 UI
+    m_tree->setUniformRowHeights(true);
     m_tree->hideColumn(2);  // 隐藏"类型"列
     m_tree->hideColumn(3);  // 隐藏"修改时间"列（EXIF 拍摄时间已足够）
     m_tree->setAlternatingRowColors(true);   // 相邻行轻微色差，便于扫读
